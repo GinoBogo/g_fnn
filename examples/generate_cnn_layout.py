@@ -584,8 +584,16 @@ def main():
 
     # Format with clang-format if available
     try:
-        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.h")], check=True)
+        subprocess.run(
+            ["clang-format", "--version"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.h")],
+            check=True,
+        )
         print("  Formatted 'cnn_layout.h' with clang-format.")
     except (subprocess.CalledProcessError, FileNotFoundError):
         print("  clang-format not available; skipping formatting of 'cnn_layout.h'.\n")
@@ -594,8 +602,16 @@ def main():
 
     # Format with clang-format if available
     try:
-        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.c")], check=True)
+        subprocess.run(
+            ["clang-format", "--version"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.c")],
+            check=True,
+        )
         print("  Formatted 'cnn_layout.c' with clang-format.")
     except (subprocess.CalledProcessError, FileNotFoundError):
         print("  clang-format not available; skipping formatting of 'cnn_layout.c'.\n")
