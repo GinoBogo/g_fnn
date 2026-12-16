@@ -34,6 +34,12 @@ typedef struct g_network_t {
     g_pages_t *pages;
     g_layers_t layers;
 
+    // loss / scheduling
+    g_loss_type_t loss_type;  // loss function used by Step_Errors
+    float         lr_decay;   // multiplicative LR decay per epoch (< 1.0f decays)
+    float         lr_multiplier; // running decay multiplier, applied to lr_base
+    int           epochs_trained;
+
     // functions
     /**
      * @brief Create one layer per page and verify page chaining.

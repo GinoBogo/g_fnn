@@ -119,6 +119,13 @@ typedef enum g_act_func_type_t {
     UNKNOWN = -1
 } g_act_func_type_t;
 
+// -----------------------------------------------------------------------------
+
+typedef enum g_loss_type_t {
+    LOSS_MSE,          // mean squared error (current default)
+    LOSS_CROSS_ENTROPY // cross-entropy; pairs with SOFTMAX output
+} g_loss_type_t;
+
 struct g_page_t; // forward declaration
 
 /**
@@ -155,6 +162,11 @@ typedef struct g_page_t {
     f_vector_t de_dy; // dE/dY[layer]
     float      lr;    // learning rate (adjusted per layer by Step_Adjust)
     float      mse;   // mean squared gradient de_dy (lr heuristic, not loss)
+
+    // momentum / scheduling
+    f_matrix_t velocity; // momentum buffer, same shape as w
+    float      momentum; // momentum coefficient in [0, 1)
+    float      lr_base;  // base learning rate for scheduling
 
     // activation function
     g_act_func_type_t af_type;

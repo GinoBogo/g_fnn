@@ -153,6 +153,13 @@ void g_page_reset(g_page_t *page) {
         page->lr        = 0.0f;
         page->mse       = 0.0f;
 
+        // momentum / scheduling
+        page->velocity.ptr = NULL;
+        page->velocity.row = 0;
+        page->velocity.col = 0;
+        page->momentum     = 0.0f;
+        page->lr_base      = 0.0f;
+
         page->af_type     = UNKNOWN;
         page->af_call     = NULL;
         page->af_args.ptr = NULL;

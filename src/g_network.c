@@ -242,7 +242,12 @@ static void Step_Errors(struct g_network_t *self, f_vector_t *actual_outputs) {
                 // scaling it by the total number of outputs.
 
                 for (int j = 0; j < P; ++j) {
-                    dE_dy_L[j] = 2.0f * (Y_L[j] - actual_outputs->ptr[j]);
+                    if (self->loss_type == LOSS_CROSS_ENTROPY) {
+                        // dE/dy = y - target (softmax output assumed)
+                        dE_dy_L[j] = (Y_L[j] - actual_outputs->ptr[j]);
+                    } else {
+                        dE_dy_L[j] = 2.0f * (Y_L[j] - actual_outputs->ptr[j]);
+                    }
                 }
 
                 // Seed counts as the last layer's Step_Errors (it has no next)
@@ -274,8 +279,15 @@ static void Step_Adjust(struct g_network_t *self) {
         for (int k = 0; k < L; ++k) {
             g_layer_t *layer_k = &self->layers.ptr[k];
 
+            // apply learning-rate schedule (lr_base * running multiplier)
+            layer_k->page->lr = layer_k->page->lr_base * self->lr_multiplier;
+
             layer_k->Step_Adjust(layer_k);
         }
+
+        // decay the multiplier for the next call
+        self->lr_multiplier *= self->lr_decay;
+        self->epochs_trained++;
     }
 }
 
@@ -381,6 +393,12 @@ void g_network_link(g_network_t *self) {
         self->Step_Errors         = Step_Errors;
         self->Step_Adjust         = Step_Adjust;
         self->Step_Backward       = Step_Backward;
+
+        // loss / scheduling
+        self->loss_type      = LOSS_MSE;
+        self->lr_decay       = 1.0f;
+        self->lr_multiplier  = 1.0f;
+        self->epochs_trained = 0;
     }
 }
 

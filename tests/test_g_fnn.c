@@ -848,6 +848,192 @@ static void test_gradient_checks(void) {
 
 // -----------------------------------------------------------------------------
 
+static void test_cross_entropy_seed(void) {
+    Fixture     f;
+    g_network_t net;
+    const int   dims[] = {2, 3, 2};
+    const int   L      = 2;
+
+    const g_act_func_type_t acts[] = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL test_cross_entropy_seed: fixture build\n");
+        return;
+    }
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "network Create");
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+
+    const float in[]   = {0.7f, -0.4f};
+    const float tg[]   = {0.8f, 0.1f};
+    f_vector_t tgt;
+    tgt.ptr = (float *)tg;
+    tgt.len = dims[L];
+
+    memcpy(f.pages[0].x.ptr, in, sizeof(float) * (size_t)dims[0]);
+
+    // MSE seed
+    net.loss_type = LOSS_MSE;
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    float mse_grad[2];
+    memcpy(mse_grad, f.pages[L - 1].de_dy.ptr, sizeof(float) * (size_t)f.pages[L - 1].de_dy.len);
+
+    // restore weights (Step_Errors doesn't change weights, but Step_Forward is idempotent on y)
+    net.Step_Forward(&net);
+
+    // Cross-entropy seed
+    net.loss_type = LOSS_CROSS_ENTROPY;
+    net.Step_Errors(&net, &tgt);
+    float ce_grad[2];
+    memcpy(ce_grad, f.pages[L - 1].de_dy.ptr, sizeof(float) * (size_t)f.pages[L - 1].de_dy.len);
+
+    int differ = 0;
+    for (int j = 0; j < f.pages[L - 1].de_dy.len; ++j) {
+        if (fabsf(mse_grad[j] - ce_grad[j]) > 1e-6f) {
+            differ = 1;
+        }
+    }
+    CHECK(differ, "cross-entropy seed gradient differs from MSE");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_momentum_update(void) {
+    Fixture     f;
+    g_network_t net;
+    const int   dims[] = {2, 3, 2};
+    const int   L      = 2;
+
+    const g_act_func_type_t acts[] = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL test_momentum_update: fixture build\n");
+        return;
+    }
+
+    // set momentum on all pages
+    for (int k = 0; k < L; ++k) {
+        f.pages[k].momentum = 0.9f;
+        f.pages[k].lr_base  = 0.01f;
+    }
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "network Create");
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+
+    const float in[]   = {0.7f, -0.4f};
+    const float tg[]   = {0.8f, 0.1f};
+    f_vector_t tgt;
+    tgt.ptr = (float *)tg;
+    tgt.len = dims[L];
+
+    memcpy(f.pages[0].x.ptr, in, sizeof(float) * (size_t)dims[0]);
+
+    // snapshot weights before
+    float snap_w[3 * 3]; // layer 0: 3 rows x 3 cols
+    float snap_w2[2 * 4]; // layer 1: 2 rows x 4 cols
+    int   nw0 = f.pages[0].w.row * f.pages[0].w.col;
+    int   nw1 = f.pages[1].w.row * f.pages[1].w.col;
+    memcpy(snap_w, f.st[0].w, sizeof(float) * (size_t)nw0);
+    memcpy(snap_w2, f.st[1].w, sizeof(float) * (size_t)nw1);
+
+    // two training steps with momentum
+    for (int s = 0; s < 2; ++s) {
+        net.Step_Forward(&net);
+        net.Step_Errors(&net, &tgt);
+        net.Step_Adjust(&net);
+        net.Step_Backward(&net);
+    }
+
+    // velocity should be non-zero after momentum steps
+    int velocity_nonzero = 0;
+    if (f.pages[0].velocity.ptr != NULL) {
+        for (int v = 0; v < f.pages[0].velocity.row * f.pages[0].velocity.col; ++v) {
+            if (f.pages[0].velocity.ptr[v] != 0.0f) {
+                velocity_nonzero = 1;
+                break;
+            }
+        }
+    }
+    CHECK(velocity_nonzero, "momentum velocity is non-zero after steps");
+
+    // weights should have changed
+    int weights_changed = 0;
+    for (int i = 0; i < nw0; ++i) {
+        if (fabsf(f.st[0].w[i] - snap_w[i]) > 1e-6f) {
+            weights_changed = 1;
+            break;
+        }
+    }
+    for (int i = 0; i < nw1 && !weights_changed; ++i) {
+        if (fabsf(f.st[1].w[i] - snap_w2[i]) > 1e-6f) {
+            weights_changed = 1;
+        }
+    }
+    CHECK(weights_changed, "weights changed after momentum steps");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_lr_decay(void) {
+    Fixture     f;
+    g_network_t net;
+    const int   dims[] = {2, 3, 2};
+    const int   L      = 2;
+
+    const g_act_func_type_t acts[] = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL test_lr_decay: fixture build\n");
+        return;
+    }
+
+    for (int k = 0; k < L; ++k) {
+        f.pages[k].lr_base = 0.01f;
+    }
+
+    g_network_link(&net);
+    net.lr_decay = 0.5f;
+    CHECK(net.Create(&net, &f.wrap), "network Create");
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+
+    const float in[]   = {0.7f, -0.4f};
+    const float tg[]   = {0.8f, 0.1f};
+    f_vector_t tgt;
+    tgt.ptr = (float *)tg;
+    tgt.len = dims[L];
+
+    memcpy(f.pages[0].x.ptr, in, sizeof(float) * (size_t)dims[0]);
+
+    float lr0_before = f.pages[0].lr;
+    float lr0_after1, lr0_after2;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    lr0_after1 = f.pages[0].lr;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    lr0_after2 = f.pages[0].lr;
+
+    // first Step_Adjust: lr = lr_base * 1.0f (then layer heuristic adjusts slightly)
+    CHECK(fabsf(lr0_after1 - lr0_before) < 0.001f, "lr near base on first Step_Adjust");
+    // second Step_Adjust: lr = lr_base * 0.5f (decay visible)
+    CHECK(lr0_after2 < lr0_after1 - 0.001f, "lr decays after second Step_Adjust");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
 int main(void) {
     test_partial_layer_create();
     test_partial_network_create();
@@ -865,6 +1051,9 @@ int main(void) {
     test_seeded_init_reproducibility();
     test_prelu_beta_learning();
     test_gradient_checks();
+    test_cross_entropy_seed();
+    test_momentum_update();
+    test_lr_decay();
 
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
 

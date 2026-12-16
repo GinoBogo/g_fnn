@@ -98,6 +98,9 @@ static void __xavier_uniform_init(float *weights, int fan_in, int fan_out, float
  */
 static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
     bool rvalue = self != NULL;
+    float *velocity_ptr = NULL;
+    int    velocity_row = 0;
+    int    velocity_col = 0;
 
     if (rvalue) {
         rvalue = g_layer_page_check(page, l_id);
@@ -106,6 +109,14 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
 
         if (rvalue && self->_is_safe) {
             self->Destroy(self); // re-Create: free previous config
+        }
+
+        if (rvalue) {
+            // allocate momentum buffer (same shape as w)
+            velocity_ptr = calloc(page->w.row * page->w.col, sizeof(float));
+            velocity_row = page->w.row;
+            velocity_col = page->w.col;
+            rvalue = velocity_ptr != NULL;
         }
 
         if (rvalue) {
@@ -139,7 +150,11 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
         if (rvalue) {
             self->page = page; // "shallow copy"
             self->l_id = l_id;
+            self->page->velocity.ptr = velocity_ptr;
+            self->page->velocity.row = velocity_row;
+            self->page->velocity.col = velocity_col;
         } else {
+            free(velocity_ptr);
             self->Destroy(self);
         }
     }
@@ -158,6 +173,13 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
  */
 static void Destroy(struct g_layer_t *self) {
     if (self != NULL) {
+        if (self->page != NULL && self->page->velocity.ptr != NULL) {
+            free(self->page->velocity.ptr);
+            self->page->velocity.ptr = NULL;
+            self->page->velocity.row = 0;
+            self->page->velocity.col = 0;
+        }
+
         if (self->neurons.ptr != NULL) {
             const int P = self->neurons.len;
 
@@ -240,6 +262,14 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
                     }
                 }
             } break;
+        }
+
+        // zero momentum buffer after re-initializing weights
+        if (self->page->velocity.ptr != NULL) {
+            const int v_len = self->page->velocity.row * self->page->velocity.col;
+            for (int v = 0; v < v_len; ++v) {
+                self->page->velocity.ptr[v] = 0.0f;
+            }
         }
     }
 }
@@ -463,16 +493,19 @@ static void Step_Backward(struct g_layer_t *self) {
 
             float *Xj = &self->page->x.ptr[0];
             float *Wj = f_matrix_row(&self->page->w, j);
+            float *Vj = f_matrix_row(&self->page->velocity, j);
 
-            if (Wj == NULL) {
+            if (Wj == NULL || Vj == NULL) {
                 continue;
             }
 
             for (int i = 0; i < N; ++i) {
-                Wj[i] -= lr * dE_dz_j * Xj[i];
+                Vj[i] = self->page->momentum * Vj[i] + lr * dE_dz_j * Xj[i];
+                Wj[i] -= Vj[i];
             }
 
-            Wj[N] -= lr * dE_dz_j;
+            Vj[N] = self->page->momentum * Vj[N] + lr * dE_dz_j;
+            Wj[N] -= Vj[N];
 
             // PReLU: learn the per-neuron slope beta_j (gradient:
             // dE_dz_j * z_j for z_j <= 0)
@@ -607,6 +640,12 @@ bool g_layer_page_check(g_page_t *page, int l_id) {
             // backward propagation
             rvalue = rvalue && (page->dy_dz.len == page->z.len);
             rvalue = rvalue && (page->de_dy.len == page->y.len);
+
+            // momentum buffer (optional; if present, must match w shape)
+            if (page->velocity.ptr != NULL) {
+                rvalue = rvalue && (page->velocity.row == page->w.row);
+                rvalue = rvalue && (page->velocity.col == page->w.col);
+            }
         }
 
         if (rvalue) {
