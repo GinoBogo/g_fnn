@@ -12,6 +12,7 @@
 #define G_PAGE_H
 
 // -----------------------------------------------------------------------------
+// SECTION: public types
 
 typedef struct f_vector_t {
     float *ptr;
@@ -36,6 +37,9 @@ typedef struct f_tensor_t {
     int    h; // number of rows
     int    w; // number of columns
 } f_tensor_t;
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Return a pointer to the first element of a matrix row.

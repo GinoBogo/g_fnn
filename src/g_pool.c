@@ -12,7 +12,7 @@
 #include <stddef.h> // NULL
 
 // -----------------------------------------------------------------------------
-// SECTION: static helpers
+// SECTION: local helpers
 
 /**
  * @brief Clear a pooling layer's data fields, flags and safety state.

@@ -16,7 +16,7 @@
 #include "g_random.h" // g_random_range
 
 // -----------------------------------------------------------------------------
-// SECTION: static helpers
+// SECTION: local helpers
 
 /**
  * @brief Clear a layer's data fields, safety flag and step-order flags.

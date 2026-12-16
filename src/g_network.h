@@ -16,7 +16,6 @@
 
 #include "g_layer.h"
 
-// -----------------------------------------------------------------------------
 /*
  * Contract:
  * - Call g_network_link() exactly once per object (or again after Destroy),
@@ -29,14 +28,17 @@
  *   calls within the same second produce identical weights.
  */
 
+// -----------------------------------------------------------------------------
+// SECTION: public types
+
 typedef struct g_network_t {
     // variables
     g_pages_t *pages;
     g_layers_t layers;
 
     // loss / scheduling
-    g_loss_type_t loss_type;  // loss function used by Step_Errors
-    float         lr_decay;   // multiplicative LR decay per epoch (< 1.0f decays)
+    g_loss_type_t loss_type;     // loss function used by Step_Errors
+    float         lr_decay;      // multiplicative LR decay per epoch (< 1.0f decays)
     float         lr_multiplier; // running decay multiplier, applied to lr_base
     int           epochs_trained;
 
@@ -84,6 +86,7 @@ typedef struct g_networks_t {
 } g_networks_t;
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Wire a network object's function pointers and reset its state.

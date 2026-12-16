@@ -16,7 +16,7 @@
 #include "g_random.h" // g_random_seed
 
 // -----------------------------------------------------------------------------
-// SECTION: static helpers
+// SECTION: local helpers
 
 /**
  * @brief Clear a network's data fields and safety flag.

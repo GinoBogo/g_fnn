@@ -15,7 +15,7 @@
 #include <stdlib.h> // NULL
 
 // -----------------------------------------------------------------------------
-// SECTION: static helpers
+// SECTION: local helpers
 
 /**
  * @brief LINEAR activation: y = z.

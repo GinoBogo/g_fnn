@@ -18,7 +18,6 @@
 #include "g_network.h" // g_network_t
 #include "g_pool.h"    // g_pool_t
 
-// -----------------------------------------------------------------------------
 /*
  * Contract:
  * - Call g_cnn_link() exactly once before Create/Destroy (or again after
@@ -38,6 +37,9 @@
  *   global generator), then each convolution stage in order, so a given
  *   seed/layout always produces the same initialization.
  */
+
+// -----------------------------------------------------------------------------
+// SECTION: public types
 
 typedef enum g_cnn_stage_kind_t {
     G_CNN_CONV = 0,
@@ -102,6 +104,7 @@ typedef struct g_cnn_t {
 } g_cnn_t;
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Wire a CNN runner object's function pointers and reset its state.

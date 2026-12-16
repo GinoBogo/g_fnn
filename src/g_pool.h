@@ -14,7 +14,6 @@
 
 #include "g_page.h" // f_tensor_t
 
-// -----------------------------------------------------------------------------
 /*
  * Contract:
  * - Call g_pool_link() exactly once per object (or again after Destroy),
@@ -33,6 +32,9 @@
  *   only clear the step state in Step_Backward.
  */
 
+// -----------------------------------------------------------------------------
+// SECTION: public types
+
 typedef struct g_pool_t {
     // configuration (set before Create)
     int l_id;
@@ -45,10 +47,10 @@ typedef struct g_pool_t {
     int sw;
 
     // buffers (caller-owned views)
-    f_tensor_t x;     // input feature map (in_c x in_h x in_w)
-    f_tensor_t y;     // pooled output (in_c x out_h x out_w)
-    f_tensor_t de_dy; // dE/dy of this layer's output
-    f_tensor_t de_dx; // optional dE/dx of this layer's input
+    f_tensor_t x;      // input feature map (in_c x in_h x in_w)
+    f_tensor_t y;      // pooled output (in_c x out_h x out_w)
+    f_tensor_t de_dy;  // dE/dy of this layer's output
+    f_tensor_t de_dx;  // optional dE/dx of this layer's input
     int       *argmax; // in_c * out_h * out_w winning input indices
 
     // computed by Create (read-only afterwards)
@@ -70,6 +72,7 @@ typedef struct g_pool_t {
 } g_pool_t;
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Wire a pooling object's function pointers and reset its state.

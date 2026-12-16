@@ -12,7 +12,7 @@
 #include <stddef.h> // NULL
 
 // -----------------------------------------------------------------------------
-// SECTION: static types
+// SECTION: local types
 
 /**
  * @brief Collect the tensor views and safety state of one stage.
@@ -25,7 +25,7 @@ typedef struct _stage_ref_t {
 } _stage_ref_t;
 
 // -----------------------------------------------------------------------------
-// SECTION: static helpers
+// SECTION: local helpers
 
 /**
  * @brief Reset the runner fields and step flags (function pointers untouched).

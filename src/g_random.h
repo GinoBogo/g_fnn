@@ -13,6 +13,9 @@
 
 #include <stdint.h> // uint32_t
 
+// -----------------------------------------------------------------------------
+// SECTION: public API
+
 /**
  * @brief Seed the global pseudo-random generator.
  *

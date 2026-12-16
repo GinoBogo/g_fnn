@@ -15,7 +15,6 @@
 
 #include "g_neuron.h" // g_neuron_t
 
-// -----------------------------------------------------------------------------
 /*
  * Contract:
  * - Call g_layer_link() exactly once per object (or again after Destroy),
@@ -30,6 +29,9 @@
  *     af_args.ptr[0] = sum of exp(z - max), af_args.ptr[1] = max(z), len >= 2.
  * - The bias of neuron j is the last column of its weight row: W[j][fan_in].
  */
+
+// -----------------------------------------------------------------------------
+// SECTION: public types
 
 typedef struct g_layer_t {
     // variables
@@ -80,6 +82,7 @@ typedef struct g_layers_t {
 } g_layers_t;
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Wire a layer object's function pointers and reset its state.

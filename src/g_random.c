@@ -11,11 +11,10 @@
 #include "g_random.h"
 
 // Variant for 32-bit microcontrollers of the Xoshiro256+ algorithm
-//
 // Source: https://prng.di.unimi.it/
 
 // -----------------------------------------------------------------------------
-// SECTION: static helpers
+// SECTION: local helpers
 
 static uint32_t _state[8] = {0xBAD5EED1, //
                              0x062081DE, //

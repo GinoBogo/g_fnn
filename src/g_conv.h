@@ -14,7 +14,6 @@
 
 #include "g_page.h" // f_tensor_t, f_vector_t, g_act_func_type_t
 
-// -----------------------------------------------------------------------------
 /*
  * Contract:
  * - Call g_conv_link() exactly once per object (or again after Destroy),
@@ -35,6 +34,9 @@
  *   rejected by Create. LEAKY_RELU/ELU require af_args.ptr != NULL and
  *   af_args.len >= 1.
  */
+
+// -----------------------------------------------------------------------------
+// SECTION: public types
 
 typedef struct g_conv_t {
     // configuration (set before Create)
@@ -94,6 +96,7 @@ typedef struct g_conv_t {
 } g_conv_t;
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Wire a convolution object's function pointers and reset its state.

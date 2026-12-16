@@ -16,6 +16,7 @@
 #include "g_page.h" // g_page_t
 
 // -----------------------------------------------------------------------------
+// SECTION: public types
 
 typedef struct g_neuron_t {
     // variables
@@ -50,6 +51,7 @@ typedef struct g_neurons_t {
 } g_neurons_t;
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Wire a neuron object's function pointers and reset its state.
