@@ -38,6 +38,17 @@ From the repository root:
 This builds the library tests and every example. Each example binary lands
 at `build/examples/<name>/<name>`.
 
+Every C example is then run from inside `build/`:
+
+```sh
+cd build
+```
+
+Its data lives in the repository's `examples/<name>/`, so commands use
+`./examples/<name>/<name>` for the binary and `../examples/<name>/...` for
+the files. Paths are relative to the working directory, not to the binary:
+from `build/examples/<name>/` one more `../` level is needed.
+
 ## 7-segment LED
 
 A 7→20→20→10 feed-forward network (LEAKY_RELU hidden layers, SIGMOID
@@ -65,24 +76,33 @@ File options (defaults are filenames resolved in the current directory):
 | `-o`, `--outputs-out` | `fnn_outputs.out` | Network outputs written per sample. |
 | `-h`, `--help` | — | Usage summary. |
 
-Example (from the configured `build/` directory):
+From the repository root:
 
 ```sh
+cd build
+
+./examples/g_fnn_7segment_led/g_fnn_7segment_led -t -x fnn_weights.cfg \
+    -d ../examples/g_fnn_7segment_led/fnn_dataset.set1 \
+    -s ../examples/g_fnn_7segment_led/fnn_output.set1
+
 ./examples/g_fnn_7segment_led/g_fnn_7segment_led -v \
     -d ../examples/g_fnn_7segment_led/fnn_dataset.set1 \
     -s ../examples/g_fnn_7segment_led/fnn_output.set1
 ```
 
-To persist trained weights for later runs, overwrite the defaults with
-`-x fnn_weights.cfg` when training.
+Training is required first: `-x fnn_weights.cfg` stores the trained weights
+under the name validation reads back through its default `-w`. On a fresh
+build, validating without training would use newly created random weights
+(about 20 % accuracy).
 
 **Data formats.** Datasets (`.set`) hold one sample per line,
-comma-separated floats: 7 segment inputs, 10 one-hot target outputs.
-Shipped sets: `fnn_dataset.set1`/`fnn_output.set1` (2500 rows, training),
-`.set2` variants (2791 rows); the combined CSVs hold 5291 rows. Weights
-(`.cfg`) consist of `# Layer k weights` remark lines followed by one matrix
-row per neuron: `fan_in + 1` floats each (bias in the last column); the
-reader skips `#` lines anywhere, so remarks are optional on input.
+comma-separated floats: 7 segment inputs, 10 one-hot target outputs. The
+sets are generated artifacts (git-ignored; create them with the tooling
+below if absent): `fnn_dataset.set1`/`fnn_output.set1` (2500 rows,
+training), `.set2` variants (2791 rows); the combined CSVs hold 5291 rows.
+Weights (`.cfg`) consist of `# Layer k weights` remark lines followed by one
+matrix row per neuron: `fan_in + 1` floats each (bias in the last column);
+the reader skips `#` lines anywhere, so remarks are optional on input.
 
 **Python tools.** Generate a dataset (interactive prompts, or CLI):
 
@@ -131,12 +151,14 @@ python3 iris_dataset.py --size 2500 --noise-max 0.02 --seed 42
 cd ..
 ```
 
-**Run.** From the `build/` directory — a missing `-w` file is initialized with
+**Run.** From the repository root — a missing `-w` file is initialized with
 random weights, and training writes the trained weights back into the example
 directory, so validation can reuse them (the initial file uses a distinct name
 to avoid reusing the 7-segment weights):
 
 ```sh
+cd build
+
 ./examples/g_fnn_iris/g_fnn_iris -t -w fnn_iris_weights.cfg \
     -d ../examples/g_fnn_iris/fnn_dataset.set1 \
     -s ../examples/g_fnn_iris/fnn_output.set1 \
