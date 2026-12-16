@@ -9,6 +9,7 @@ enable_testing()
 
 # Add examples
 add_subdirectory(examples/g_fnn_7segment_led)
+add_subdirectory(examples/g_fnn_iris)
 
 # Add tests
 add_subdirectory(tests)

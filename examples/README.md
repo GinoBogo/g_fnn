@@ -20,6 +20,7 @@ Examples:
 | Example | Description |
 |---|---|
 | [`g_fnn_7segment_led`](#7-segment-led) | 7-segment LED digit recognition: train, infer, and validate. |
+| [`g_fnn_iris`](#iris-flower-classification) | Iris flower classification: train, infer, and validate. |
 
 ## Prerequisites
 
@@ -102,6 +103,55 @@ python3 g_fnn_7segment_led/convert_7segment_to_digits.py \
 
 Typical pipeline: generate CSVs → split into sets → (optionally) regenerate
 the layout → build → train → validate.
+
+## Iris flower classification
+
+A 4→16→3 feed-forward network (LEAKY_RELU hidden layer, SOFTMAX output) that
+classifies an Iris flower into `setosa`, `versicolor` or `virginica` from
+sepal and petal measurements. Layout lives in `g_fnn_iris/fnn_layout.{h,c}`
+(generated with `--layers 4,16,3 --activations LEAKY_RELU,SOFTMAX`); the
+dataset script embeds the canonical 150-record Iris dataset, so nothing is
+downloaded.
+
+**Data.** Inputs are the four measurements in cm, min-max normalized to
+`[0.0, 1.0]`; targets are one-hot, 3 values. `iris_dataset.py` writes two
+sets from the same script run:
+
+| File | Content |
+|---|---|
+| `fnn_dataset.set1`, `fnn_output.set1` | 2500 training samples, class-balanced and jittered (±0.02 by default) |
+| `fnn_dataset.set2`, `fnn_output.set2` | The 150 clean canonical samples, used for validation |
+
+Generate them inside the example directory (default filenames; the `.set*`
+files are generated artifacts, git-ignored):
+
+```sh
+cd g_fnn_iris
+python3 iris_dataset.py --size 2500 --noise-max 0.02 --seed 42
+cd ..
+```
+
+**Run.** From the `build/` directory — a missing `-w` file is initialized with
+random weights, and training writes the trained weights back into the example
+directory, so validation can reuse them (the initial file uses a distinct name
+to avoid reusing the 7-segment weights):
+
+```sh
+./examples/g_fnn_iris/g_fnn_iris -t -w fnn_iris_weights.cfg \
+    -d ../examples/g_fnn_iris/fnn_dataset.set1 \
+    -s ../examples/g_fnn_iris/fnn_output.set1 \
+    -x ../examples/g_fnn_iris/fnn_weights.cfg
+
+./examples/g_fnn_iris/g_fnn_iris -v \
+    -w ../examples/g_fnn_iris/fnn_weights.cfg \
+    -d ../examples/g_fnn_iris/fnn_dataset.set2 \
+    -s ../examples/g_fnn_iris/fnn_output.set2
+```
+
+The validation run prints the accuracy (typically 96–97 % after one training
+pass; the shipped `fnn_weights.cfg` was trained this way). Modes and file
+options are the same as for the 7-segment demo (`-t/-i/-v` required,
+`-w/-d/-s/-x/-o/-h`).
 
 ## License
 
