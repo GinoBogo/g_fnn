@@ -1,0 +1,444 @@
+/**
+ * @file g_cnn.c
+ * @brief Implementation of the hybrid CNN runner declared in g_cnn.h.
+ *
+ * @date December, 2026
+ *
+ * @author Gino Francesco Bogo
+ */
+
+#include "g_cnn.h"
+
+#include <stddef.h> // NULL
+
+// -----------------------------------------------------------------------------
+
+/**
+ * @brief Reset the runner fields and step flags (function pointers untouched).
+ *
+ * @param[in,out] self  Runner to reset.
+ */
+static void __unsafe_reset(g_cnn_t *self) {
+    self->stages     = NULL;
+    self->stages_len = 0;
+    self->pages      = NULL;
+
+    self->_is_safe  = false;
+    self->_fwd_done = false;
+    self->_err_done = false;
+    self->_adj_done = false;
+}
+
+/**
+ * @brief Collect the tensor views and safety state of one stage.
+ *
+ * @param[in]  stage  Stage descriptor to inspect.
+ * @param[out] ref    Receives the stage tensor views.
+ * @return true if @p stage is valid, safe and has a known kind.
+ */
+typedef struct __stage_ref_t {
+    f_tensor_t *x;
+    f_tensor_t *y;
+    f_tensor_t *de_dy;
+    f_tensor_t *de_dx;
+} __stage_ref_t;
+
+static bool __stage_ref(const g_cnn_stage_t *stage, __stage_ref_t *ref) {
+    bool rvalue = (stage != NULL) && (ref != NULL);
+
+    ref->x     = NULL;
+    ref->y     = NULL;
+    ref->de_dy = NULL;
+    ref->de_dx = NULL;
+
+    if (rvalue) {
+        if ((stage->kind == G_CNN_CONV) && (stage->u.conv != NULL) && stage->u.conv->_is_safe) {
+            ref->x     = &stage->u.conv->x;
+            ref->y     = &stage->u.conv->y;
+            ref->de_dy = &stage->u.conv->de_dy;
+            ref->de_dx = &stage->u.conv->de_dx;
+        } else if ((stage->kind == G_CNN_POOL) && (stage->u.pool != NULL) && stage->u.pool->_is_safe) {
+            ref->x     = &stage->u.pool->x;
+            ref->y     = &stage->u.pool->y;
+            ref->de_dy = &stage->u.pool->de_dy;
+            ref->de_dx = &stage->u.pool->de_dx;
+        } else {
+            rvalue = false;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check whether two tensors have the same channel/height/width.
+ *
+ * @param[in] a  First tensor.
+ * @param[in] b  Second tensor.
+ * @return true if both are non-NULL and their dimensions match.
+ */
+static bool __tensor_dims_eq(const f_tensor_t *a, const f_tensor_t *b) {
+    return (a != NULL) && (b != NULL) && (a->c == b->c) && (a->h == b->h) && (a->w == b->w);
+}
+
+/**
+ * @brief Validate forward and backward buffer chaining for a stage stack.
+ *
+ * @param[in] stages      Stage array.
+ * @param[in] stages_len  Number of stages.
+ * @param[in] pages       Dense head pages.
+ * @return true if every chain invariant holds.
+ */
+static bool __chain_check(g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
+    bool rvalue = (stages != NULL) && (stages_len > 0) && g_network_pages_check(pages);
+
+    __stage_ref_t prev;
+    bool          have_prev = false;
+
+    for (int k = 0; rvalue && (k < stages_len); ++k) {
+        __stage_ref_t cur;
+
+        rvalue = __stage_ref(&stages[k], &cur);
+
+        if (rvalue && have_prev) {
+            rvalue = (cur.x->ptr != NULL) && (cur.x->ptr == prev.y->ptr) &&
+                     __tensor_dims_eq(cur.x, prev.y);
+        }
+
+        if (rvalue && have_prev) {
+            rvalue = (prev.de_dy->ptr != NULL) && (cur.de_dx->ptr != NULL) &&
+                     (prev.de_dy->ptr == cur.de_dx->ptr) &&
+                     __tensor_dims_eq(prev.de_dy, cur.de_dx);
+        }
+
+        if (rvalue) {
+            prev      = cur;
+            have_prev = true;
+        }
+    }
+
+    if (rvalue && have_prev) {
+        const int last_len = f_tensor_len(prev.y);
+
+        rvalue = (prev.y->ptr != NULL) && (prev.de_dy->ptr != NULL) && (last_len > 0);
+        rvalue = rvalue && (pages->ptr[0].x.ptr == prev.y->ptr);
+        rvalue = rvalue && (pages->ptr[0].x.len == last_len);
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Validate the chain and create the dense head.
+ *
+ * @param[in,out] self         Runner to create.
+ * @param[in]     stages       Caller-owned, already-created stage array.
+ * @param[in]     stages_len   Number of stages.
+ * @param[in]     pages        Caller-owned dense head pages.
+ * @return true on success; false if validation or dense creation fails.
+ */
+static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
+    bool rvalue = (self != NULL);
+
+    if (rvalue) {
+        rvalue = (stages != NULL) && (stages_len > 0) && (pages != NULL);
+    }
+
+    if (rvalue && self->_is_safe) {
+        self->Destroy(self); // re-Create: release previous dense configuration
+    }
+
+    if (rvalue) {
+        rvalue = __chain_check(stages, stages_len, pages);
+    }
+
+    if (rvalue) {
+        rvalue = self->dense.Create(&self->dense, pages);
+    }
+
+    if (rvalue) {
+        self->stages     = stages;
+        self->stages_len = stages_len;
+        self->pages      = pages;
+        self->_is_safe   = true;
+        self->_fwd_done  = false;
+        self->_err_done  = false;
+        self->_adj_done  = false;
+    } else if (self != NULL) {
+        self->Destroy(self);
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Destroy the dense head and reset the runner.
+ *
+ * Stage objects remain caller-owned and are not destroyed here. Idempotent.
+ *
+ * @param[in,out] self  Runner to destroy. NULL is tolerated (no-op).
+ */
+static void Destroy(struct g_cnn_t *self) {
+    if (self != NULL) {
+        if (self->dense.Destroy != NULL) {
+            self->dense.Destroy(&self->dense);
+        }
+
+        __unsafe_reset(self);
+    }
+}
+
+/**
+ * @brief Initialize the dense head (which seeds the generator), then stages.
+ *
+ * @param[in,out] self  Runner to initialize.
+ * @param[in]     bias  Bias value passed to every weighted layer.
+ * @param[in]     seed  Seed for g_random_seed().
+ */
+static void Init_Weights_Seeded(struct g_cnn_t *self, float bias, uint32_t seed) {
+    if ((self != NULL) && self->_is_safe) {
+        self->dense.Init_Weights_Seeded(&self->dense, bias, seed);
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            g_cnn_stage_t *stage = &self->stages[k];
+
+            if ((stage->kind == G_CNN_CONV) && (stage->u.conv != NULL) && stage->u.conv->_is_safe) {
+                stage->u.conv->Init_Weights(stage->u.conv, bias);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Randomize every weight using the dense head's time-based seeding.
+ *
+ * @param[in,out] self  Runner to initialize.
+ * @param[in]     bias  Bias value passed to every weighted layer.
+ */
+static void Init_Weights(struct g_cnn_t *self, float bias) {
+    if ((self != NULL) && self->_is_safe) {
+        self->dense.Init_Weights(&self->dense, bias);
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            g_cnn_stage_t *stage = &self->stages[k];
+
+            if ((stage->kind == G_CNN_CONV) && (stage->u.conv != NULL) && stage->u.conv->_is_safe) {
+                stage->u.conv->Init_Weights(stage->u.conv, bias);
+            }
+        }
+    }
+}
+
+/**
+ * @brief Run every stage forward in order, then the dense head.
+ *
+ * @param[in,out] self  Runner to evaluate.
+ */
+static void Step_Forward(struct g_cnn_t *self) {
+    if ((self != NULL) && self->_is_safe) {
+        for (int k = 0; k < self->stages_len; ++k) {
+            __stage_ref_t ref;
+
+            if (!__stage_ref(&self->stages[k], &ref)) {
+                return;
+            }
+
+            if (self->stages[k].kind == G_CNN_CONV) {
+                self->stages[k].u.conv->Step_Forward(self->stages[k].u.conv);
+            } else {
+                self->stages[k].u.pool->Step_Forward(self->stages[k].u.pool);
+            }
+        }
+
+        self->dense.Step_Forward(&self->dense);
+
+        self->_fwd_done = true;
+        self->_err_done = false;
+        self->_adj_done = false;
+    }
+}
+
+/**
+ * @brief Compute the dense head's input gradient from its first page.
+ *
+ * Mirrors g_layer Step_Errors: dE/dx[i] = sum_j W[j][i] * dE/dz[j], with the
+ * exact softmax Jacobian-vector product when the first page is SOFTMAX.
+ *
+ * @param[in]  page  First dense page.
+ * @param[out] out   Output buffer with @c page->x.len floats.
+ * @return true on success; false if the page or buffers are inconsistent.
+ */
+static bool __dense_input_grad(const g_page_t *page, float *out) {
+    bool rvalue = (page != NULL) && (out != NULL);
+
+    if (rvalue) {
+        const int P = page->y.len;
+        const int N = page->x.len;
+
+        rvalue = (P > 0) && (N > 0) && (page->de_dy.ptr != NULL) && (page->dy_dz.ptr != NULL) &&
+                 (page->w.ptr != NULL) && (page->y.ptr != NULL);
+    }
+
+    if (rvalue) {
+        const int    P          = page->y.len;
+        const int    N          = page->x.len;
+        const bool   is_softmax = page->af_type == SOFTMAX;
+        f_matrix_t   mat        = page->w;
+        float        softmax_sum = 0.0f;
+
+        if (is_softmax) {
+            for (int j = 0; j < P; ++j) {
+                softmax_sum += page->de_dy.ptr[j] * page->y.ptr[j];
+            }
+        }
+
+        for (int i = 0; i < N; ++i) {
+            float acc = 0.0f;
+
+            for (int j = 0; j < P; ++j) {
+                float *Wj = f_matrix_row(&mat, j);
+
+                if (Wj == NULL) {
+                    continue;
+                }
+
+                const float dE_dz = is_softmax ? (page->y.ptr[j] * (page->de_dy.ptr[j] - softmax_sum))
+                                               : (page->de_dy.ptr[j] * page->dy_dz.ptr[j]);
+
+                acc += dE_dz * Wj[i];
+            }
+
+            out[i] = acc;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Seed the output gradient, backprop the dense head, then stages.
+ *
+ * @param[in,out] self             Runner whose error is propagated.
+ * @param[in]     actual_outputs   Target vector matching the dense output.
+ */
+static void Step_Errors(struct g_cnn_t *self, f_vector_t *actual_outputs) {
+    if ((self == NULL) || !self->_is_safe || !self->_fwd_done) {
+        return;
+    }
+
+    if ((actual_outputs == NULL) || (actual_outputs->ptr == NULL) || (self->pages == NULL)) {
+        return;
+    }
+
+    const int L = self->dense.layers.len;
+
+    if ((L <= 0) || (self->pages->ptr == NULL)) {
+        return;
+    }
+
+    if (self->pages->ptr[L - 1].y.len != actual_outputs->len) {
+        return;
+    }
+
+    __stage_ref_t last;
+
+    if (!__stage_ref(&self->stages[self->stages_len - 1], &last)) {
+        return;
+    }
+
+    g_page_t *p0 = &self->pages->ptr[0];
+
+    if ((last.de_dy->ptr == NULL) || (p0->x.len != f_tensor_len(last.y))) {
+        return;
+    }
+
+    self->dense.Step_Errors(&self->dense, actual_outputs);
+
+    if (!__dense_input_grad(p0, last.de_dy->ptr)) {
+        return;
+    }
+
+    for (int k = self->stages_len - 1; k >= 0; --k) {
+        __stage_ref_t ref;
+
+        if (!__stage_ref(&self->stages[k], &ref)) {
+            return;
+        }
+
+        if (self->stages[k].kind == G_CNN_CONV) {
+            self->stages[k].u.conv->Step_Errors(self->stages[k].u.conv);
+        } else {
+            self->stages[k].u.pool->Step_Errors(self->stages[k].u.pool);
+        }
+    }
+
+    self->_err_done = true;
+}
+
+/**
+ * @brief Adjust the dense head and stage learning rates.
+ *
+ * @param[in,out] self  Runner to adjust.
+ */
+static void Step_Adjust(struct g_cnn_t *self) {
+    if ((self != NULL) && self->_is_safe && self->_err_done) {
+        self->dense.Step_Adjust(&self->dense);
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            if (self->stages[k].kind == G_CNN_CONV) {
+                self->stages[k].u.conv->Step_Adjust(self->stages[k].u.conv);
+            } else {
+                self->stages[k].u.pool->Step_Adjust(self->stages[k].u.pool);
+            }
+        }
+
+        self->_adj_done = true;
+    }
+}
+
+/**
+ * @brief Apply SGD updates to the dense head, then stages in reverse order.
+ *
+ * @param[in,out] self  Runner to update.
+ */
+static void Step_Backward(struct g_cnn_t *self) {
+    if ((self != NULL) && self->_is_safe && self->_adj_done) {
+        self->dense.Step_Backward(&self->dense);
+
+        for (int k = self->stages_len - 1; k >= 0; --k) {
+            if (self->stages[k].kind == G_CNN_CONV) {
+                self->stages[k].u.conv->Step_Backward(self->stages[k].u.conv);
+            } else {
+                self->stages[k].u.pool->Step_Backward(self->stages[k].u.pool);
+            }
+        }
+
+        self->_fwd_done = false;
+        self->_err_done = false;
+        self->_adj_done = false;
+    }
+}
+
+/**
+ * @brief Wire a CNN runner object's function pointers and reset its state.
+ *
+ * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
+ */
+void g_cnn_link(g_cnn_t *self) {
+    if (self != NULL) {
+        __unsafe_reset(self);
+        g_network_link(&self->dense);
+
+        self->Create              = Create;
+        self->Destroy             = Destroy;
+        self->Init_Weights        = Init_Weights;
+        self->Init_Weights_Seeded = Init_Weights_Seeded;
+        self->Step_Forward        = Step_Forward;
+        self->Step_Errors         = Step_Errors;
+        self->Step_Adjust         = Step_Adjust;
+        self->Step_Backward       = Step_Backward;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// End of File

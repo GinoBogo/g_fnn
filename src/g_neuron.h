@@ -72,6 +72,15 @@ extern void g_neuron_link(g_neuron_t *self);
  */
 extern bool g_neuron_page_check(g_page_t *page, int n_id);
 
+/**
+ * @brief Map an activation type to its elementwise implementation callback.
+ *
+ * @param[in] af_type  Activation type to resolve.
+ * @return The activation callback for @p af_type, or NULL for UNKNOWN /
+ *         out-of-range activation types (no silent fallback).
+ */
+extern g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type);
+
 #endif // G_NEURON_H
 
 // -----------------------------------------------------------------------------

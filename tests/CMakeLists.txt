@@ -30,3 +30,25 @@ if(G_FNN_TEST_SANITIZERS)
 endif()
 
 add_test(NAME test_g_fnn COMMAND test_g_fnn)
+
+add_executable(
+    "test_g_cnn"
+    "test_g_cnn.c"
+    "../src/g_page.c"
+    "../src/g_neuron.c"
+    "../src/g_layer.c"
+    "../src/g_network.c"
+    "../src/g_random.c"
+    "../src/g_conv.c"
+    "../src/g_pool.c"
+    "../src/g_cnn.c"
+)
+
+target_link_libraries("test_g_cnn" PRIVATE m)
+
+if(G_FNN_TEST_SANITIZERS)
+    target_compile_options("test_g_cnn" PRIVATE -fsanitize=address,undefined)
+    target_link_libraries("test_g_cnn" PRIVATE -fsanitize=address,undefined)
+endif()
+
+add_test(NAME test_g_cnn COMMAND test_g_cnn)

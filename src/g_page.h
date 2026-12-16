@@ -25,6 +25,19 @@ typedef struct f_matrix_t {
 } f_matrix_t;
 
 /**
+ * @brief Plain CHW feature-map container (planar, row-major).
+ *
+ * Element (channel, row, column) lives at
+ * @c ptr[(channel * h + row) * w + column]. The buffer is caller-owned.
+ */
+typedef struct f_tensor_t {
+    float *ptr;
+    int    c; // number of channels
+    int    h; // number of rows
+    int    w; // number of columns
+} f_tensor_t;
+
+/**
  * @brief Return a pointer to the first element of a matrix row.
  *
  * The matrix is row-major: row @p row starts at @c mat->ptr + row * mat->col.
@@ -52,6 +65,31 @@ extern float *f_matrix_row(f_matrix_t *mat, int row);
  *         (@p row, @p col) is out of range.
  */
 extern float *f_matrix_at(f_matrix_t *mat, int row, int col);
+
+/**
+ * @brief Return the number of elements in a tensor.
+ *
+ * @param[in] ten  Tensor to measure; must have a non-NULL @c ptr.
+ * @return @c c * h * w, or 0 if @p ten or @c ten->ptr is NULL, or any
+ *         dimension is not positive.
+ */
+extern int f_tensor_len(const f_tensor_t *ten);
+
+/**
+ * @brief Return a pointer to a single tensor element.
+ *
+ * Element (@p ch, @p y, @p x) lives at
+ * @c ten->ptr + (ch * ten->h + y) * ten->w + x. The returned pointer aliases
+ * the @c ten->ptr storage.
+ *
+ * @param[in] ten  Tensor to index; must have a non-NULL @c ptr.
+ * @param[in] ch   Zero-based channel index.
+ * @param[in] y    Zero-based row index.
+ * @param[in] x    Zero-based column index.
+ * @return Pointer to the element, or NULL if @p ten or @c ten->ptr is NULL,
+ *         any dimension is not positive, or an index is out of range.
+ */
+extern float *f_tensor_at(const f_tensor_t *ten, int ch, int y, int x);
 
 // -----------------------------------------------------------------------------
 /*

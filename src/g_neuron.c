@@ -347,69 +347,67 @@ static void __unsafe_reset(g_neuron_t *self) {
 }
 
 /**
- * @brief Map a page's activation type to its implementation callback.
+ * @brief Map an activation type to its elementwise implementation callback.
  *
- * @param[in] page  Page whose @c af_type is resolved.
- * @return The @c __af_* callback for @c page->af_type, or NULL for UNKNOWN /
+ * @param[in] af_type  Activation type to resolve.
+ * @return The activation callback for @p af_type, or NULL for UNKNOWN /
  *         out-of-range activation types (no silent fallback).
  */
-static g_act_func_call_t __af_resolve(g_page_t *page) {
+g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type) {
     g_act_func_call_t rvalue = NULL;
 
-    if (page != NULL) {
-        switch (page->af_type) {
-            case LINEAR: {
-                rvalue = __af_linear;
-            } break;
+    switch (af_type) {
+        case LINEAR: {
+            rvalue = __af_linear;
+        } break;
 
-            case TANH: {
-                rvalue = __af_tanh;
-            } break;
+        case TANH: {
+            rvalue = __af_tanh;
+        } break;
 
-            case RELU: {
-                rvalue = __af_relu;
-            } break;
+        case RELU: {
+            rvalue = __af_relu;
+        } break;
 
-            case LEAKY_RELU: {
-                rvalue = __af_leaky_relu;
-            } break;
+        case LEAKY_RELU: {
+            rvalue = __af_leaky_relu;
+        } break;
 
-            case PRELU: {
-                rvalue = __af_prelu;
-            } break;
+        case PRELU: {
+            rvalue = __af_prelu;
+        } break;
 
-            case SWISH: {
-                rvalue = __af_swish;
-            } break;
+        case SWISH: {
+            rvalue = __af_swish;
+        } break;
 
-            case ELU: {
-                rvalue = __af_elu;
-            } break;
+        case ELU: {
+            rvalue = __af_elu;
+        } break;
 
-            case SOFTPLUS: {
-                rvalue = __af_softplus;
-            } break;
+        case SOFTPLUS: {
+            rvalue = __af_softplus;
+        } break;
 
-            case GELU: {
-                rvalue = __af_gelu;
-            } break;
+        case GELU: {
+            rvalue = __af_gelu;
+        } break;
 
-            case HARD_SWISH: {
-                rvalue = __af_hard_swish;
-            } break;
+        case HARD_SWISH: {
+            rvalue = __af_hard_swish;
+        } break;
 
-            case SIGMOID: {
-                rvalue = __af_sigmoid;
-            } break;
+        case SIGMOID: {
+            rvalue = __af_sigmoid;
+        } break;
 
-            case SOFTMAX: {
-                rvalue = __af_softmax;
-            } break;
+        case SOFTMAX: {
+            rvalue = __af_softmax;
+        } break;
 
-            default: { // UNKNOWN or out of range: no silent fallback
-                rvalue = NULL;
-            } break;
-        }
+        default: { // UNKNOWN or out of range: no silent fallback
+            rvalue = NULL;
+        } break;
     }
 
     return rvalue;
@@ -478,7 +476,7 @@ static bool Create(struct g_neuron_t *self, g_page_t *page, int n_id) {
         g_act_func_call_t expected = NULL;
 
         if (rvalue) {
-            expected = __af_resolve(page);
+            expected = g_activation_resolve(page->af_type);
             rvalue   = expected != NULL;
         }
 

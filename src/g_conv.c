@@ -1,0 +1,631 @@
+/**
+ * @file g_conv.c
+ * @brief Implementation of the 2-D convolution operations declared in g_conv.h.
+ *
+ * @date December, 2026
+ *
+ * @author Gino Francesco Bogo
+ */
+
+#include "g_conv.h"
+
+#include <math.h>   // fabsf, fisfinite, fmaxf, fminf, sqrtf
+#include <stddef.h> // NULL
+
+#include "g_neuron.h" // g_activation_resolve
+#include "g_random.h" // g_random_range
+
+// -----------------------------------------------------------------------------
+
+/**
+ * @brief Clear a convolution layer's data fields, flags and safety state.
+ *
+ * Function pointers are left untouched. Internal helper of g_conv_link() and
+ * Destroy.
+ *
+ * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
+ */
+static void __unsafe_reset(g_conv_t *self) {
+    // configuration
+    self->l_id  = -1;
+    self->in_c  = 0;
+    self->in_h  = 0;
+    self->in_w  = 0;
+    self->out_c = 0;
+    self->kh    = 0;
+    self->kw    = 0;
+    self->sh    = 0;
+    self->sw    = 0;
+    self->ph    = 0;
+    self->pw    = 0;
+
+    // buffers
+    self->x     = (f_tensor_t){NULL, 0, 0, 0};
+    self->z     = (f_tensor_t){NULL, 0, 0, 0};
+    self->y     = (f_tensor_t){NULL, 0, 0, 0};
+    self->dy_dz = (f_tensor_t){NULL, 0, 0, 0};
+    self->de_dy = (f_tensor_t){NULL, 0, 0, 0};
+    self->de_dx = (f_tensor_t){NULL, 0, 0, 0};
+
+    // parameters
+    self->w = (f_vector_t){NULL, 0};
+    self->b = (f_vector_t){NULL, 0};
+
+    // activation
+    self->af_type     = UNKNOWN;
+    self->af_args.ptr = NULL;
+    self->af_args.len = 0;
+    self->af_call     = NULL;
+
+    // learning-rate state
+    self->lr  = 0.0f;
+    self->mse = 0.0f;
+
+    // computed
+    self->out_h = 0;
+    self->out_w = 0;
+
+    // intrinsic
+    self->_is_safe  = false;
+    self->_fwd_done = false;
+    self->_err_done = false;
+    self->_adj_done = false;
+}
+
+/**
+ * @brief Check whether a tensor view matches the expected dimensions.
+ *
+ * @param[in] ten  Tensor to check.
+ * @param[in] c    Expected channel count.
+ * @param[in] h    Expected height.
+ * @param[in] w    Expected width.
+ * @return true if the pointer is non-NULL and all dimensions match.
+ */
+static bool __tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
+    return (ten != NULL) && (ten->ptr != NULL) && (ten->c == c) && (ten->h == h) && (ten->w == w);
+}
+
+/**
+ * @brief Check whether an activation type is allowed on a convolution layer.
+ *
+ * PRELU (needs per-output learned slopes) and SOFTMAX (not elementwise) are
+ * not supported here.
+ *
+ * @param[in] af_type  Activation type to test.
+ * @return true for the supported elementwise activations.
+ */
+static bool __af_is_supported(g_act_func_type_t af_type) {
+    switch (af_type) {
+        case LINEAR:
+        case TANH:
+        case RELU:
+        case LEAKY_RELU:
+        case SWISH:
+        case ELU:
+        case SOFTPLUS:
+        case GELU:
+        case HARD_SWISH:
+        case SIGMOID: {
+            return true;
+        } break;
+
+        default: {
+            return false;
+        } break;
+    }
+}
+
+/**
+ * @brief Compute a convolution output dimension from its geometry.
+ *
+ * @param[in] in    Input size.
+ * @param[in] k     Kernel size.
+ * @param[in] pad   Padding on each side.
+ * @param[in] stride Stride.
+ * @return Output size, or 0 if the geometry is invalid.
+ */
+static int __out_dim(int in, int k, int pad, int stride) {
+    int rvalue = 0;
+
+    if ((in > 0) && (k > 0) && (pad >= 0) && (stride > 0)) {
+        if ((in + 2 * pad) >= k) {
+            rvalue = ((in + 2 * pad - k) / stride) + 1;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check that no two pointers in an array alias each other.
+ *
+ * @param[in] ptrs  Array of pointers to compare.
+ * @param[in] n     Number of entries.
+ * @return true if all non-NULL entries are pairwise distinct.
+ */
+static bool __no_alias(const float *const *ptrs, int n) {
+    bool rvalue = true;
+
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            if ((ptrs[i] != NULL) && (ptrs[i] == ptrs[j])) {
+                rvalue = false;
+            }
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Apply this layer's activation elementwise to all output elements.
+ *
+ * Builds a stack g_page_t view over the flat z/y/dy_dz buffers and dispatches
+ * to the resolved activation callback.
+ *
+ * @param[in,out] self  Safe convolution layer.
+ */
+static void __apply_activation(g_conv_t *self) {
+    const int n = f_tensor_len(&self->y);
+
+    if ((n <= 0) || (self->af_call == NULL)) {
+        return;
+    }
+
+    g_page_t page;
+    g_page_reset(&page);
+    page.af_type     = self->af_type;
+    page.af_call     = self->af_call;
+    page.af_args     = self->af_args;
+    page.z.ptr       = self->z.ptr;
+    page.z.len       = n;
+    page.y.ptr       = self->y.ptr;
+    page.y.len       = n;
+    page.dy_dz.ptr   = self->dy_dz.ptr;
+    page.dy_dz.len   = n;
+
+    for (int i = 0; i < n; ++i) {
+        page.af_call(&page, i);
+    }
+}
+
+/**
+ * @brief Validate the layer and resolve its activation callback.
+ *
+ * On success computes @c out_h/@c out_w and installs @c af_call; on failure
+ * the layer is destroyed and left unsafe.
+ *
+ * @param[in,out] self  Linked convolution layer to create.
+ * @return true on success; false if validation fails.
+ */
+static bool Create(struct g_conv_t *self) {
+    bool rvalue = (self != NULL);
+
+    if (rvalue) {
+        rvalue = g_conv_check(self);
+
+        if (rvalue) {
+            self->out_h   = __out_dim(self->in_h, self->kh, self->ph, self->sh);
+            self->out_w   = __out_dim(self->in_w, self->kw, self->pw, self->sw);
+            self->af_call = g_activation_resolve(self->af_type);
+
+            rvalue = (self->out_h > 0) && (self->out_w > 0) && (self->af_call != NULL);
+        }
+
+        if (rvalue) {
+            self->_is_safe  = true;
+            self->_fwd_done = false;
+            self->_err_done = false;
+            self->_adj_done = false;
+        } else {
+            self->Destroy(self);
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Reset a convolution layer and clear its state.
+ *
+ * Buffers are caller-owned and are never freed here. Idempotent.
+ *
+ * @param[in,out] self  Layer to destroy. NULL is tolerated (no-op).
+ */
+static void Destroy(struct g_conv_t *self) {
+    if (self != NULL) {
+        __unsafe_reset(self);
+    }
+}
+
+/**
+ * @brief Randomize all weights and biases of this convolution layer.
+ *
+ * He-uniform (sqrt(6/fan_in), fan_in = in_c*kh*kw) for RELU/LEAKY_RELU/SWISH/
+ * ELU/GELU/HARD_SWISH; Xavier-uniform (sqrt(6/(fan_in+fan_out)),
+ * fan_out = out_c*kh*kw) for LINEAR/TANH/SOFTPLUS/SIGMOID. Biases are set to
+ * @p bias.
+ *
+ * @param[in,out] self  Convolution layer to initialize.
+ * @param[in]     bias  Bias value written to every output channel.
+ */
+static void Init_Weights(struct g_conv_t *self, float bias) {
+    if ((self != NULL) && self->_is_safe && (self->w.ptr != NULL) && (self->b.ptr != NULL)) {
+        const int fan_in  = self->in_c * self->kh * self->kw;
+        const int fan_out = self->out_c * self->kh * self->kw;
+
+        bool he_init = false;
+
+        switch (self->af_type) {
+            case RELU:
+            case LEAKY_RELU:
+            case SWISH:
+            case ELU:
+            case GELU:
+            case HARD_SWISH: {
+                he_init = true;
+            } break;
+
+            default: {
+                he_init = false;
+            } break;
+        }
+
+        const int denom = he_init ? fan_in : (fan_in + fan_out);
+        const float std_dev = (denom > 0) ? sqrtf(6.0f / (float)denom) : 0.0f;
+
+        for (int i = 0; i < self->w.len; ++i) {
+            self->w.ptr[i] = g_random_range(-std_dev, std_dev);
+        }
+
+        for (int o = 0; o < self->out_c; ++o) {
+            self->b.ptr[o] = bias;
+        }
+    }
+}
+
+/**
+ * @brief Run this layer's forward pass: convolution, bias, then activation.
+ *
+ * Out-of-bounds input positions contribute zero (zero padding). On completion
+ * sets @c _fwd_done and clears @c _err_done/@c _adj_done.
+ *
+ * @param[in,out] self  Convolution layer to evaluate.
+ */
+static void Step_Forward(struct g_conv_t *self) {
+    if ((self != NULL) && self->_is_safe) {
+        const float *X = self->x.ptr;
+        const float *W = self->w.ptr;
+        const float *B = self->b.ptr;
+        float       *Z = self->z.ptr;
+
+        if ((X == NULL) || (W == NULL) || (B == NULL) || (Z == NULL) || (self->y.ptr == NULL) ||
+            (self->dy_dz.ptr == NULL)) {
+            return;
+        }
+
+        for (int o = 0; o < self->out_c; ++o) {
+            for (int oy = 0; oy < self->out_h; ++oy) {
+                for (int ox = 0; ox < self->out_w; ++ox) {
+                    float sum = B[o];
+
+                    for (int i = 0; i < self->in_c; ++i) {
+                        const float *Wi = W + ((o * self->in_c + i) * self->kh * self->kw);
+
+                        for (int ky = 0; ky < self->kh; ++ky) {
+                            const int iy = (oy * self->sh) + ky - self->ph;
+
+                            if ((iy < 0) || (iy >= self->in_h)) {
+                                continue;
+                            }
+
+                            for (int kx = 0; kx < self->kw; ++kx) {
+                                const int ix = (ox * self->sw) + kx - self->pw;
+
+                                if ((ix < 0) || (ix >= self->in_w)) {
+                                    continue;
+                                }
+
+                                const int x_idx = ((i * self->in_h + iy) * self->in_w) + ix;
+                                sum += Wi[(ky * self->kw) + kx] * X[x_idx];
+                            }
+                        }
+                    }
+
+                    const int z_idx = ((o * self->out_h + oy) * self->out_w) + ox;
+                    Z[z_idx]        = sum;
+                }
+            }
+        }
+
+        __apply_activation(self);
+
+        self->_fwd_done = true;
+        self->_err_done = false;
+        self->_adj_done = false;
+    }
+}
+
+/**
+ * @brief Compute the input gradient dE/dx from the upstream dE/dy gradient.
+ *
+ * Uses dE/dz = de_dy * dy_dz and accumulates W * dE/dz over all output
+ * positions into @c de_dx (zeroed first). When @c de_dx.ptr is NULL the input
+ * gradient is skipped. Sets @c _err_done.
+ *
+ * @param[in,out] self  Convolution layer whose error is propagated.
+ */
+static void Step_Errors(struct g_conv_t *self) {
+    if ((self != NULL) && self->_is_safe && self->_fwd_done) {
+        const float *dE_dy = self->de_dy.ptr;
+        const float *dY_dZ = self->dy_dz.ptr;
+        const float *W     = self->w.ptr;
+        float       *dE_dx = self->de_dx.ptr;
+
+        if ((dE_dy == NULL) || (dY_dZ == NULL) || (W == NULL)) {
+            return;
+        }
+
+        if (dE_dx != NULL) {
+            const int n_in = self->in_c * self->in_h * self->in_w;
+
+            for (int idx = 0; idx < n_in; ++idx) {
+                dE_dx[idx] = 0.0f;
+            }
+
+            for (int o = 0; o < self->out_c; ++o) {
+                for (int oy = 0; oy < self->out_h; ++oy) {
+                    for (int ox = 0; ox < self->out_w; ++ox) {
+                        const int   t     = ((o * self->out_h + oy) * self->out_w) + ox;
+                        const float dE_dz = dE_dy[t] * dY_dZ[t];
+
+                        if (dE_dz == 0.0f) {
+                            continue;
+                        }
+
+                        for (int i = 0; i < self->in_c; ++i) {
+                            const float *Wi = W + ((o * self->in_c + i) * self->kh * self->kw);
+
+                            for (int ky = 0; ky < self->kh; ++ky) {
+                                const int iy = (oy * self->sh) + ky - self->ph;
+
+                                if ((iy < 0) || (iy >= self->in_h)) {
+                                    continue;
+                                }
+
+                                for (int kx = 0; kx < self->kw; ++kx) {
+                                    const int ix = (ox * self->sw) + kx - self->pw;
+
+                                    if ((ix < 0) || (ix >= self->in_w)) {
+                                        continue;
+                                    }
+
+                                    const int x_idx = ((i * self->in_h + iy) * self->in_w) + ix;
+                                    dE_dx[x_idx] += Wi[(ky * self->kw) + kx] * dE_dz;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self->_err_done = true;
+    }
+}
+
+/**
+ * @brief Adapt this layer's learning rate from its upstream gradient.
+ *
+ * Mirrors g_layer Step_Adjust: uses the mean squared de_dy over all output
+ * elements as the learning-rate heuristic.
+ *
+ * @param[in,out] self  Convolution layer to adjust.
+ */
+static void Step_Adjust(struct g_conv_t *self) {
+    if ((self != NULL) && self->_is_safe && self->_err_done) {
+        const int n = f_tensor_len(&self->de_dy);
+
+        if ((n <= 0) || (self->de_dy.ptr == NULL)) {
+            return;
+        }
+
+        float grad_sq_mean = 0.0f;
+
+        for (int i = 0; i < n; ++i) {
+            const float de_dy = self->de_dy.ptr[i];
+            grad_sq_mean += de_dy * de_dy;
+        }
+
+        grad_sq_mean /= (float)n;
+
+        self->lr += (self->mse > grad_sq_mean) ? -0.0001f : +0.0005f;
+        self->lr  = fmaxf(0.0001f, fminf(0.1f, self->lr));
+        self->mse = grad_sq_mean;
+
+        self->_adj_done = true;
+    }
+}
+
+/**
+ * @brief Apply this layer's SGD weight and bias updates.
+ *
+ * Computes dE/dz = de_dy * dy_dz and subtracts lr times the accumulated
+ * gradient from every weight and bias. Clears all step flags on completion.
+ *
+ * @param[in,out] self  Convolution layer to update.
+ */
+static void Step_Backward(struct g_conv_t *self) {
+    if ((self != NULL) && self->_is_safe && self->_adj_done) {
+        const float *X     = self->x.ptr;
+        const float *dE_dy = self->de_dy.ptr;
+        const float *dY_dZ = self->dy_dz.ptr;
+        float       *W     = self->w.ptr;
+        float       *B     = self->b.ptr;
+        const float  lr    = self->lr;
+
+        if ((X == NULL) || (dE_dy == NULL) || (dY_dZ == NULL) || (W == NULL) || (B == NULL)) {
+            return;
+        }
+
+        for (int o = 0; o < self->out_c; ++o) {
+            float bias_grad = 0.0f;
+
+            for (int oy = 0; oy < self->out_h; ++oy) {
+                for (int ox = 0; ox < self->out_w; ++ox) {
+                    const int t = ((o * self->out_h + oy) * self->out_w) + ox;
+                    bias_grad += dE_dy[t] * dY_dZ[t];
+                }
+            }
+
+            B[o] -= lr * bias_grad;
+
+            for (int i = 0; i < self->in_c; ++i) {
+                for (int ky = 0; ky < self->kh; ++ky) {
+                    for (int kx = 0; kx < self->kw; ++kx) {
+                        float grad = 0.0f;
+
+                        for (int oy = 0; oy < self->out_h; ++oy) {
+                            const int iy = (oy * self->sh) + ky - self->ph;
+
+                            if ((iy < 0) || (iy >= self->in_h)) {
+                                continue;
+                            }
+
+                            for (int ox = 0; ox < self->out_w; ++ox) {
+                                const int ix = (ox * self->sw) + kx - self->pw;
+
+                                if ((ix < 0) || (ix >= self->in_w)) {
+                                    continue;
+                                }
+
+                                const int   t     = ((o * self->out_h + oy) * self->out_w) + ox;
+                                const int   x_idx = ((i * self->in_h + iy) * self->in_w) + ix;
+                                const float dE_dz = dE_dy[t] * dY_dZ[t];
+
+                                grad += dE_dz * X[x_idx];
+                            }
+                        }
+
+                        const int w_idx = (((o * self->in_c + i) * self->kh + ky) * self->kw) + kx;
+                        W[w_idx] -= lr * grad;
+                    }
+                }
+            }
+        }
+
+        self->_fwd_done = false;
+        self->_err_done = false;
+        self->_adj_done = false;
+    }
+}
+
+/**
+ * @brief Wire a convolution object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-linking a live layer is unsupported.
+ *
+ * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
+ */
+void g_conv_link(g_conv_t *self) {
+    if (self != NULL) {
+        __unsafe_reset(self);
+
+        self->Create        = Create;
+        self->Destroy       = Destroy;
+        self->Init_Weights  = Init_Weights;
+        self->Step_Forward  = Step_Forward;
+        self->Step_Errors   = Step_Errors;
+        self->Step_Adjust   = Step_Adjust;
+        self->Step_Backward = Step_Backward;
+    }
+}
+
+/**
+ * @brief Validate a convolution layer's configuration and buffer views.
+ *
+ * @param[in] self  Convolution layer to validate.
+ * @return true if and only if every invariant holds.
+ */
+bool g_conv_check(const g_conv_t *self) {
+    bool rvalue = self != NULL;
+
+    if (rvalue) {
+        const bool dims_ok = (self->in_c > 0) && (self->in_h > 0) && (self->in_w > 0) && (self->out_c > 0) &&
+                             (self->kh > 0) && (self->kw > 0) && (self->sh > 0) && (self->sw > 0) &&
+                             (self->ph >= 0) && (self->pw >= 0);
+
+        rvalue = dims_ok;
+    }
+
+    int out_h = 0;
+    int out_w = 0;
+
+    if (rvalue) {
+        out_h  = __out_dim(self->in_h, self->kh, self->ph, self->sh);
+        out_w  = __out_dim(self->in_w, self->kw, self->pw, self->sw);
+        rvalue = (out_h > 0) && (out_w > 0);
+    }
+
+    if (rvalue) {
+        rvalue = __tensor_matches(&self->x, self->in_c, self->in_h, self->in_w);
+        rvalue = rvalue && __tensor_matches(&self->z, self->out_c, out_h, out_w);
+        rvalue = rvalue && __tensor_matches(&self->y, self->out_c, out_h, out_w);
+        rvalue = rvalue && __tensor_matches(&self->dy_dz, self->out_c, out_h, out_w);
+        rvalue = rvalue && __tensor_matches(&self->de_dy, self->out_c, out_h, out_w);
+    }
+
+    if (rvalue && (self->de_dx.ptr != NULL)) {
+        rvalue = __tensor_matches(&self->de_dx, self->in_c, self->in_h, self->in_w);
+    }
+
+    if (rvalue) {
+        const int w_len = self->out_c * self->in_c * self->kh * self->kw;
+
+        rvalue = (self->w.ptr != NULL) && (self->w.len == w_len);
+        rvalue = rvalue && (self->b.ptr != NULL) && (self->b.len == self->out_c);
+    }
+
+    if (rvalue) {
+        rvalue = __af_is_supported(self->af_type);
+        rvalue = rvalue && (g_activation_resolve(self->af_type) != NULL);
+    }
+
+    if (rvalue && ((self->af_type == LEAKY_RELU) || (self->af_type == ELU))) {
+        rvalue = (self->af_args.ptr != NULL) && (self->af_args.len >= 1);
+    }
+
+    if (rvalue) {
+        rvalue = isfinite(self->lr) && (self->lr >= 0.0f);
+        rvalue = rvalue && isfinite(self->mse) && (self->mse >= 0.0f);
+    }
+
+    if (rvalue) {
+        const float *ptrs[9];
+        int          n = 0;
+
+        ptrs[n++] = self->x.ptr;
+        ptrs[n++] = self->z.ptr;
+        ptrs[n++] = self->y.ptr;
+        ptrs[n++] = self->dy_dz.ptr;
+        ptrs[n++] = self->de_dy.ptr;
+        ptrs[n++] = self->w.ptr;
+        ptrs[n++] = self->b.ptr;
+
+        if (self->de_dx.ptr != NULL) {
+            ptrs[n++] = self->de_dx.ptr;
+        }
+
+        if (((self->af_type == LEAKY_RELU) || (self->af_type == ELU)) && (self->af_args.ptr != NULL)) {
+            ptrs[n++] = self->af_args.ptr;
+        }
+
+        rvalue = __no_alias(ptrs, n);
+    }
+
+    return rvalue;
+}
+
+// -----------------------------------------------------------------------------
+// End of File
