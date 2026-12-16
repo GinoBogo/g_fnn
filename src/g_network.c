@@ -1,10 +1,11 @@
-// -----------------------------------------------------------------------------
-// @file g_network.c
-//
-// @date December, 2024
-//
-// @author Gino Francesco Bogo
-// -----------------------------------------------------------------------------
+/**
+ * @file g_network.c
+ * @brief Implementation of the network operations declared in g_network.h.
+ *
+ * @date December, 2024
+ *
+ * @author Gino Francesco Bogo
+ */
 
 #include "g_network.h"
 
@@ -16,6 +17,14 @@
 
 // -----------------------------------------------------------------------------
 
+/**
+ * @brief Clear a network's data fields and safety flag.
+ *
+ * Function pointers are left untouched. Internal helper of g_network_link() and
+ * Destroy.
+ *
+ * @param[in,out] self  Network to reset; must be non-NULL (asserted).
+ */
 static void __unsafe_reset(g_network_t *self) {
     assert(self != NULL);
     // variables
@@ -27,6 +36,21 @@ static void __unsafe_reset(g_network_t *self) {
     self->_is_safe = false;
 }
 
+/**
+ * @brief Create one layer per page and verify page chaining.
+ *
+ * Validates the page array (g_network_pages_check), releases any previous safe
+ * configuration (re-Create), allocates the layer array, links every layer
+ * before creating any (so Destroy is safe on partial failure), creates each
+ * layer with index k for page k, and checks y[k] == x[k+1] (pointer and length)
+ * throughout. The pages pointer is shallow-copied. On failure the network is
+ * destroyed and left unsafe.
+ *
+ * @param[in,out] self  Linked network object (see g_network_link).
+ * @param[in]     pages  Page array (at least 2 pages, chained).
+ * @return true on success; false if @p self is NULL or validation or allocation
+ *         fails.
+ */
 static bool Create(struct g_network_t *self, g_pages_t *pages) {
     bool rvalue = self != NULL;
 
@@ -36,7 +60,7 @@ static bool Create(struct g_network_t *self, g_pages_t *pages) {
         const int L = rvalue ? pages->len : 0;
 
         if (rvalue && self->_is_safe) {
-            self->Destroy(self); // re-Create: release the previous configuration
+            self->Destroy(self); // re-Create: free previous config
         }
 
         if (rvalue) {
@@ -89,6 +113,15 @@ static bool Create(struct g_network_t *self, g_pages_t *pages) {
     return rvalue;
 }
 
+/**
+ * @brief Destroy all layers and free the layer array.
+ *
+ * Page buffers are caller-owned and are never freed here. Safe on partially
+ * created networks (unlinked layers are skipped) and idempotent after a
+ * successful Destroy.
+ *
+ * @param[in,out] self  Network to destroy. NULL is tolerated (no-op).
+ */
 static void Destroy(struct g_network_t *self) {
     if (self != NULL) {
         if (self->layers.ptr != NULL) {
@@ -109,6 +142,19 @@ static void Destroy(struct g_network_t *self) {
     }
 }
 
+/**
+ * @brief Seed the global generator, then randomize every layer.
+ *
+ * Reproducible counterpart of Init_Weights: the same @p seed and layout always
+ * produce the same weights.
+ *
+ * @param[in,out] self  Network to initialize.
+ * @param[in]     bias  Bias value for every neuron.
+ * @param[in]     seed  Seed for g_random_seed().
+ *
+ * @note No-op unless the network is safe. Seeding overwrites the process-wide
+ *       generator state.
+ */
 static void Init_Weights_Seeded(struct g_network_t *self, float bias, uint32_t seed) {
     if ((self != NULL) && self->_is_safe) {
         g_random_seed(seed);
@@ -123,12 +169,33 @@ static void Init_Weights_Seeded(struct g_network_t *self, float bias, uint32_t s
     }
 }
 
+/**
+ * @brief Randomize every layer, seeding the generator from time(NULL).
+ *
+ * Legacy convenience wrapper around Init_Weights_Seeded.
+ *
+ * @param[in,out] self  Network to initialize.
+ * @param[in]     bias  Bias value for every neuron.
+ *
+ * @note Same-second calls produce identical weights; prefer Init_Weights_Seeded
+ *       for reproducibility. No-op unless safe.
+ */
 static void Init_Weights(struct g_network_t *self, float bias) {
     // Legacy behavior: seed from wall-clock time. Prefer the seeded variant
     // for reproducibility (same-second calls here yield identical weights).
     Init_Weights_Seeded(self, bias, (uint32_t)time(NULL));
 }
 
+/**
+ * @brief Run the forward pass over all layers in order.
+ *
+ * Each layer's @c y is the next layer's @c x (aliased buffers), so inputs
+ * propagate through the network with no copies.
+ *
+ * @param[in,out] self  Network to evaluate.
+ *
+ * @note No-op unless the network is safe.
+ */
 static void Step_Forward(struct g_network_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int L = self->layers.len;
@@ -141,6 +208,21 @@ static void Step_Forward(struct g_network_t *self) {
     }
 }
 
+/**
+ * @brief Seed the output error gradient and propagate it backwards.
+ *
+ * Seeds the last layer with the MSE derivative de_dy[j] = 2*(y[j] -
+ * actual_outputs[j]) (no 1/output-width scaling; each output is treated
+ * independently), marks the last layer _err_done, then calls Step_Errors
+ * pairwise from layer L-2 down to layer 0.
+ *
+ * @param[in,out] self  Network to evaluate.
+ * @param[in]     actual_outputs  Target vector; length must equal the last
+ *                                layer's output width.
+ *
+ * @note No-op unless safe, @p actual_outputs is non-NULL, and its length
+ *       matches. Must be preceded by Step_Forward.
+ */
 static void Step_Errors(struct g_network_t *self, f_vector_t *actual_outputs) {
     if ((self != NULL) && self->_is_safe) {
         if (actual_outputs != NULL) {
@@ -177,6 +259,14 @@ static void Step_Errors(struct g_network_t *self, f_vector_t *actual_outputs) {
     }
 }
 
+/**
+ * @brief Adjust every layer's learning rate (in layer order).
+ *
+ * @param[in,out] self  Network to adjust.
+ *
+ * @note Delegates to each layer's Step_Adjust, which is a no-op for layers
+ *       whose Step_Errors has not run. No-op unless safe.
+ */
 static void Step_Adjust(struct g_network_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int L = self->layers.len;
@@ -189,6 +279,14 @@ static void Step_Adjust(struct g_network_t *self) {
     }
 }
 
+/**
+ * @brief Apply every layer's SGD update (in reverse layer order).
+ *
+ * @param[in,out] self  Network to update.
+ *
+ * @note Delegates to each layer's Step_Backward, which is a no-op unless that
+ *       layer's Step_Adjust has run. No-op unless safe.
+ */
 static void Step_Backward(struct g_network_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int L = self->layers.len;
@@ -201,6 +299,17 @@ static void Step_Backward(struct g_network_t *self) {
     }
 }
 
+/**
+ * @brief Validate a page array before network creation.
+ *
+ * Requires at least two pages (@c len > 1), consecutive chaining (@c y[k].ptr
+ * == x[k+1].ptr with equal lengths), and no other cross-page buffer sharing:
+ * the chained @c y/@c x pair is the sole permitted alias between distinct pages.
+ *
+ * @param[in] pages  Page array to validate.
+ * @return true if and only if all conditions hold. Per-page invariants are
+ *         checked separately during creation (g_layer_page_check).
+ */
 bool g_network_pages_check(g_pages_t *pages) {
     bool rvalue = pages != NULL;
 
@@ -249,6 +358,15 @@ bool g_network_pages_check(g_pages_t *pages) {
     return rvalue;
 }
 
+/**
+ * @brief Wire a network object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-linking a live network is unsupported. Clears @c pages, empties @c layers
+ * and clears @c _is_safe.
+ *
+ * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
+ */
 void g_network_link(g_network_t *self) {
     if (self != NULL) {
         // variables & intrinsic

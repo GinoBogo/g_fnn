@@ -1,10 +1,11 @@
-// -----------------------------------------------------------------------------
-// @file g_layer.c
-//
-// @date December, 2024
-//
-// @author Gino Francesco Bogo
-// -----------------------------------------------------------------------------
+/**
+ * @file g_layer.c
+ * @brief Implementation of the layer operations declared in g_layer.h.
+ *
+ * @date December, 2024
+ *
+ * @author Gino Francesco Bogo
+ */
 
 #include "g_layer.h"
 
@@ -16,6 +17,14 @@
 
 // -----------------------------------------------------------------------------
 
+/**
+ * @brief Clear a layer's data fields, safety flag and step-order flags.
+ *
+ * Function pointers are left untouched. Internal helper of g_layer_link() and
+ * Destroy.
+ *
+ * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
+ */
 static void __unsafe_reset(g_layer_t *self) {
     assert(self != NULL);
     // variables
@@ -31,6 +40,16 @@ static void __unsafe_reset(g_layer_t *self) {
     self->_adj_done = false;
 }
 
+/**
+ * @brief Fill one weight row with He-uniform samples.
+ *
+ * Samples are uniform in [-sqrt(6/fan_in), +sqrt(6/fan_in)] and the last
+ * element (bias) is set to @p bias.
+ *
+ * @param[out] weights  Weight row with room for fan_in + 1 floats.
+ * @param[in]  fan_in  Number of inputs per neuron (must be > 0).
+ * @param[in]  bias  Bias value written to weights[fan_in].
+ */
 static void __he_uniform_init(float *weights, int fan_in, float bias) {
     const float std_dev = sqrtf(6.0f / fan_in);
 
@@ -41,6 +60,17 @@ static void __he_uniform_init(float *weights, int fan_in, float bias) {
     weights[fan_in] = bias;
 }
 
+/**
+ * @brief Fill one weight row with Xavier/Glorot-uniform samples.
+ *
+ * Samples are uniform in [-sqrt(6/(fan_in+fan_out)), +sqrt(6/(fan_in+fan_out))]
+ * and the last element (bias) is set to @p bias.
+ *
+ * @param[out] weights  Weight row with room for fan_in + 1 floats.
+ * @param[in]  fan_in  Number of inputs per neuron.
+ * @param[in]  fan_out  Number of neurons in the layer.
+ * @param[in]  bias  Bias value written to weights[fan_in].
+ */
 static void __xavier_uniform_init(float *weights, int fan_in, int fan_out, float bias) {
     const float std_dev = sqrtf(6.0f / (fan_in + fan_out));
 
@@ -51,6 +81,21 @@ static void __xavier_uniform_init(float *weights, int fan_in, int fan_out, float
     weights[fan_in] = bias;
 }
 
+/**
+ * @brief Create the neurons of @p page's layer and bind the layer to it.
+ *
+ * Validates the page (g_layer_page_check), releases any previous safe
+ * configuration (re-Create), allocates the neuron array, links every neuron
+ * before creating any (so Destroy is safe on partial failure), then creates
+ * each neuron and shallow-copies the page pointer. On failure the layer is
+ * destroyed and left unsafe.
+ *
+ * @param[in,out] self  Linked layer object (see g_layer_link).
+ * @param[in]     page  Page to bind to; @c page->l_id must equal @p l_id.
+ * @param[in]     l_id  Layer index.
+ * @return true on success; false if @p self is NULL or validation or allocation
+ *         fails.
+ */
 static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
     bool rvalue = self != NULL;
 
@@ -60,7 +105,7 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
         const int P = rvalue ? page->y.len : 0;
 
         if (rvalue && self->_is_safe) {
-            self->Destroy(self); // re-Create: release the previous configuration
+            self->Destroy(self); // re-Create: free previous config
         }
 
         if (rvalue) {
@@ -102,6 +147,15 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
     return rvalue;
 }
 
+/**
+ * @brief Destroy a layer's neurons and free its neuron array.
+ *
+ * Page buffers are caller-owned and are never freed here. Safe on partially
+ * created layers (unlinked neurons are skipped) and idempotent after a
+ * successful Destroy.
+ *
+ * @param[in,out] self  Layer to destroy. NULL is tolerated (no-op).
+ */
 static void Destroy(struct g_layer_t *self) {
     if (self != NULL) {
         if (self->neurons.ptr != NULL) {
@@ -122,6 +176,21 @@ static void Destroy(struct g_layer_t *self) {
     }
 }
 
+/**
+ * @brief Randomize all weight rows of this layer.
+ *
+ * He-uniform init for RELU/LEAKY_RELU/PRELU/SWISH/ELU, Xavier-uniform for
+ * LINEAR/TANH/SOFTPLUS/SIGMOID/SOFTMAX (defensive Xavier for any other type,
+ * unreachable after Create validation). Each row's last element (bias) is set
+ * to @p bias. Samples come from the global generator; see g_network
+ * Init_Weights_Seeded for reproducible seeding.
+ *
+ * @param[in,out] self  Layer to initialize.
+ * @param[in]     bias  Bias value for every neuron.
+ *
+ * @note No-op unless the layer is safe. Rows that resolve to NULL (page mutated
+ *       after Create) are skipped.
+ */
 static void Init_Weights(struct g_layer_t *self, float bias) {
     if ((self != NULL) && self->_is_safe) {
         const int fan_in  = self->page->x.len;
@@ -173,6 +242,19 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
     }
 }
 
+/**
+ * @brief Run this layer's forward pass (all Z, then all Y).
+ *
+ * For SOFTMAX pages the scratch values sum-exp (@c af_args.ptr[0]) and max-z
+ * (@c af_args.ptr[1]) are computed between the Z and Y phases. On completion
+ * sets @c _fwd_done and clears @c _err_done/@c _adj_done.
+ *
+ * @param[in,out] self  Layer to evaluate.
+ *
+ * @note No-op unless safe; also no-op for empty layers, NULL z/y buffers, or a
+ *       SOFTMAX page whose scratch is missing/short. Always resets the
+ *       step-order state for a new sample.
+ */
 static void Step_Forward(struct g_layer_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int P = self->neurons.len;
@@ -224,6 +306,21 @@ static void Step_Forward(struct g_layer_t *self) {
     }
 }
 
+/**
+ * @brief Propagate dE/dy from @p next back into this layer.
+ *
+ * Computes dE/dy_self[j] = sum_i dE/dz_next[i] * W_next[i][j], where
+ * dE/dz_next[i] = de_dy_next[i] * dy_dz_next[i] for elementwise activations.
+ * For a SOFTMAX next layer the exact Jacobian-vector product dE/dz[j] =
+ * y[j]*(de_dy[j] - sum_k de_dy[k]*y[k]) is used instead. Sets @c _err_done on
+ * success.
+ *
+ * @param[in,out] self  Layer receiving the propagated error.
+ * @param[in]     next  Successor layer; must differ from @p self.
+ *
+ * @note No-op unless both layers are safe and forwarded (@c _fwd_done), or
+ *       their error buffers are NULL. Weight rows resolving to NULL contribute 0.
+ */
 static void Step_Errors(struct g_layer_t *self, struct g_layer_t *next) {
     if ((self != NULL) && self->_is_safe) {
         if ((self != next) && (next != NULL) && next->_is_safe && self->_fwd_done && next->_fwd_done) {
@@ -275,6 +372,18 @@ static void Step_Errors(struct g_layer_t *self, struct g_layer_t *next) {
     }
 }
 
+/**
+ * @brief Adapt this layer's learning rate from its gradient magnitude.
+ *
+ * Computes the mean squared gradient (mean of de_dy^2 -- a heuristic, not the
+ * network loss), decreases @c lr by 0.0001 if it dropped since the previous
+ * sample or increases it by 0.0005 otherwise, clamps it to [0.0001, 0.1],
+ * stores the new mean in @c page->mse, and sets @c _adj_done.
+ *
+ * @param[in,out] self  Layer to adjust.
+ *
+ * @note No-op unless safe and @c _err_done (see Step_Errors).
+ */
 static void Step_Adjust(struct g_layer_t *self) {
     if ((self != NULL) && self->_is_safe && self->_err_done) {
         const int P = self->page->de_dy.len;
@@ -305,6 +414,20 @@ static void Step_Adjust(struct g_layer_t *self) {
     }
 }
 
+/**
+ * @brief Apply this layer's SGD weight update for the current sample.
+ *
+ * Per neuron: W[j][i] -= lr * dE/dz[j] * x[i], and the bias (last column) -= lr
+ * * dE/dz[j], with dE/dz[j] = de_dy[j] * dy_dz[j] -- or the exact softmax
+ * Jacobian-vector product for SOFTMAX pages. For PRELU pages the slope beta[j]
+ * is also updated (-= lr*dE/dz[j]*z[j]) when z[j] <= 0. Clears all step-order
+ * flags on completion.
+ *
+ * @param[in,out] self  Layer to update.
+ *
+ * @note No-op unless safe and @c _adj_done; neurons whose weight row resolves
+ *       to NULL are skipped.
+ */
 static void Step_Backward(struct g_layer_t *self) {
     if ((self != NULL) && self->_is_safe && self->_adj_done) {
         float *dE_dy = self->page->de_dy.ptr;
@@ -349,7 +472,8 @@ static void Step_Backward(struct g_layer_t *self) {
 
             Wj[N] -= lr * dE_dz_j;
 
-            // PReLU: learn the per-neuron slope beta_j (gradient: dE_dz_j * z_j for z_j <= 0)
+            // PReLU: learn the per-neuron slope beta_j (gradient:
+            // dE_dz_j * z_j for z_j <= 0)
             if ((self->page->af_type == PRELU) && (self->page->af_args.ptr != NULL) && (j < self->page->af_args.len) &&
                 (self->page->z.ptr != NULL)) {
                 const float z_j = self->page->z.ptr[j];
@@ -366,6 +490,15 @@ static void Step_Backward(struct g_layer_t *self) {
     }
 }
 
+/**
+ * @brief Wire a layer object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-linking a live layer is unsupported. Clears @c page, sets @c l_id to -1,
+ * empties @c neurons and clears @c _is_safe and the step-order flags.
+ *
+ * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
+ */
 void g_layer_link(g_layer_t *self) {
     if (self != NULL) {
         // variables & intrinsic
@@ -382,6 +515,23 @@ void g_layer_link(g_layer_t *self) {
     }
 }
 
+/**
+ * @brief Validate a page against every layer invariant.
+ *
+ * Checks (a snapshot at Create time; buffers must not be resized or re-aliased
+ * afterwards): @p page and its @c x/@c w/@c z/@c y/@c dy_dz/ @c de_dy buffers
+ * are non-NULL; @c page->l_id == @p l_id; no aliasing among @c x, @c z, @c y,
+ * @c dy_dz, @c de_dy, @c af_args and any @c w row; @c x.len > 0; @c w.col ==
+ * x.len + 1 (bias in the last column); @c w.row == z.len == y.len > 0; @c
+ * dy_dz.len == z.len; @c de_dy.len == y.len; known activation type; finite,
+ * non-negative @c lr and @c mse; and the per-activation @c af_args requirements
+ * (LEAKY_RELU/ELU: len >= 1, PRELU: len == y.len, SOFTMAX: len >= 2, always
+ * with a non-NULL pointer).
+ *
+ * @param[in] page  Page to validate.
+ * @param[in] l_id  Expected layer index.
+ * @return true if and only if every invariant holds.
+ */
 bool g_layer_page_check(g_page_t *page, int l_id) {
     bool rvalue = page != NULL;
 

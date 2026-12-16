@@ -1,10 +1,12 @@
-// -----------------------------------------------------------------------------
-// @file g_page.h
-//
-// @date April, 2025
-//
-// @author Gino Francesco Bogo
-// -----------------------------------------------------------------------------
+/**
+ * @file g_page.h
+ * @brief Plain data containers shared by all modules: float vectors, row-major
+ *        matrices, activation types and per-layer pages.
+ *
+ * @date April, 2025
+ *
+ * @author Gino Francesco Bogo
+ */
 
 #ifndef G_PAGE_H
 #define G_PAGE_H
@@ -22,8 +24,33 @@ typedef struct f_matrix_t {
     int    col; // number of weights per neuron
 } f_matrix_t;
 
+/**
+ * @brief Return a pointer to the first element of a matrix row.
+ *
+ * The matrix is row-major: row @p row starts at @c mat->ptr + row * mat->col.
+ * The returned pointer aliases the @c mat->ptr storage and remains valid as
+ * long as the caller-owned buffer lives.
+ *
+ * @param[in] mat  Matrix to index; must have a non-NULL @c ptr.
+ * @param[in] row  Zero-based row index.
+ * @return Pointer to the row's first element, or NULL if @p mat or @c mat->ptr
+ *         is NULL, or @p row is out of range (@c row < 0, @c row >= mat->row,
+ *         or @c mat->col <= 0).
+ */
 extern float *f_matrix_row(f_matrix_t *mat, int row);
 
+/**
+ * @brief Return a pointer to a single matrix element.
+ *
+ * The matrix is row-major: element (@p row, @p col) lives at @c mat->ptr + row
+ * * mat->col + col. The returned pointer aliases the @c mat->ptr storage.
+ *
+ * @param[in] mat  Matrix to index; must have a non-NULL @c ptr.
+ * @param[in] row  Zero-based row index.
+ * @param[in] col  Zero-based column index.
+ * @return Pointer to the element, or NULL if @p mat or @c mat->ptr is NULL, or
+ *         (@p row, @p col) is out of range.
+ */
 extern float *f_matrix_at(f_matrix_t *mat, int row, int col);
 
 // -----------------------------------------------------------------------------
@@ -54,6 +81,16 @@ typedef enum g_act_func_type_t {
 
 struct g_page_t; // forward declaration
 
+/**
+ * @brief Activation-function callback signature.
+ *
+ * Computes @c y and @c dy_dz for one neuron, in place, in the page buffers.
+ * Implementations dispatch on the page's activation type; @p n_id must be a
+ * valid neuron index within the page.
+ *
+ * @param[in] page  Page owning the @c z/@c y/@c dy_dz buffers.
+ * @param[in] n_id  Neuron index within the page.
+ */
 typedef void (*g_act_func_call_t)(struct g_page_t *page, int n_id);
 
 // -----------------------------------------------------------------------------
@@ -92,6 +129,16 @@ typedef struct g_pages_t {
 
 // -----------------------------------------------------------------------------
 
+/**
+ * @brief Reset a page to its empty/invalid state.
+ *
+ * Sets every buffer pointer to NULL and every length to 0, @c l_id to -1, @c lr
+ * and @c mse to 0.0f, and the activation to UNKNOWN with no callback.
+ * Caller-owned buffers are neither freed nor zeroed; only the page's view of
+ * them is cleared.
+ *
+ * @param[in,out] page  Page to reset. NULL is tolerated (no-op).
+ */
 extern void g_page_reset(g_page_t *page);
 
 #endif // G_PAGE_H

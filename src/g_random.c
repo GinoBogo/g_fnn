@@ -1,10 +1,12 @@
-// -----------------------------------------------------------------------------
-// @file g_random.c
-//
-// @date April, 2025
-//
-// @author Gino Francesco Bogo
-// -----------------------------------------------------------------------------
+/**
+ * @file g_random.c
+ * @brief Implementation of the global pseudo-random generator declared in
+ *        g_random.h.
+ *
+ * @date April, 2025
+ *
+ * @author Gino Francesco Bogo
+ */
 
 #include "g_random.h"
 
@@ -21,12 +23,29 @@ static uint32_t _state[8] = {0xBAD5EED1, //
                              0x12345678, //
                              0x87654321};
 
+/**
+ * @brief Rotate a 32-bit word left by @p k bits.
+ *
+ * @param[in] x  Value to rotate.
+ * @param[in] k  Rotation amount; precondition 0 < k < 32.
+ * @return (@c x << k) | (@c x >> (32 - k)).
+ */
 static inline uint32_t _rotate_left(uint32_t x, int k) {
     return (x << k) | (x >> (32 - k));
 }
 
 // splitmix32: expands a single seed into well-distributed 32-bit words.
 // Unlike a bare xorshift, seed == 0 does not degenerate to zero.
+/**
+ * @brief Advance a splitmix32 state by one step and return a mixed word.
+ *
+ * Used by g_random_seed() to expand a single seed into well-distributed
+ * generator state words.
+ *
+ * @param[in,out] state  Running seed state; advanced by the golden-ratio
+ *                       increment 0x9E3779B9 on each call.
+ * @return The next mixed 32-bit word.
+ */
 static uint32_t _splitmix32(uint32_t *state) {
     uint32_t z = (*state += 0x9E3779B9u);
 
@@ -36,6 +55,18 @@ static uint32_t _splitmix32(uint32_t *state) {
     return z ^ (z >> 15);
 }
 
+/**
+ * @brief Seed the global pseudo-random generator.
+ *
+ * Expands @p seed into the full generator state with splitmix32 and discards
+ * the first 16 outputs so early values are well distributed. Seed 0 is valid
+ * and does not produce a degenerate stream.
+ *
+ * @param[in] seed  Initial seed value.
+ *
+ * @note The generator state is process-wide global state, shared by all callers
+ *       and not thread-safe.
+ */
 void g_random_seed(uint32_t seed) {
     uint32_t s        = seed;
     int      all_zero = 1;
@@ -58,6 +89,15 @@ void g_random_seed(uint32_t seed) {
     }
 }
 
+/**
+ * @brief Return the next pseudo-random 32-bit unsigned integer.
+ *
+ * Advances the global xoshiro256-variant state by one step.
+ *
+ * @return The next 32-bit pseudo-random value.
+ *
+ * @note Not thread-safe or reentrant (single global state).
+ */
 uint32_t g_random_next(void) {
     const uint32_t r = _rotate_left(_state[1] * 5, 7) * 9;
     const uint32_t t = _state[1] << 9;
@@ -77,6 +117,16 @@ uint32_t g_random_next(void) {
     return r;
 }
 
+/**
+ * @brief Return a uniformly distributed float in [min, max).
+ *
+ * Uses the top 24 bits of the next generator output, which map exactly onto
+ * float precision.
+ *
+ * @param[in] min  Lower bound (inclusive).
+ * @param[in] max  Upper bound (exclusive).
+ * @return A random value in [min, max); returns @p min if @p min >= @p max.
+ */
 float g_random_range(float min, float max) {
     if (min >= max)
         return min;
