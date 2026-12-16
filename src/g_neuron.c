@@ -206,6 +206,77 @@ static void __af_softplus(g_page_t *page, int n_id) {
 }
 
 /**
+ * @brief GELU activation (tanh approximation): y = 0.5*z*(1 + tanh(u)).
+ *
+ * @c u = sqrt(2/pi)*(z + 0.044715*z^3). @p page->af_args is unused.
+ *
+ * @param[in] page  Page owning the @c z/@c y/@c dy_dz buffers.
+ * @param[in] n_id  Neuron index within the page.
+ *
+ * @note Derivative dy/dz = 0.5*(1 + tanh(u)) + 0.5*z*(1 - tanh(u)^2)*u'(z),
+ *       with u'(z) = sqrt(2/pi)*(1 + 3*0.044715*z^2). Values with |z| >= 10
+ *       short-circuit to the saturated limits (z, 1) and (0, 0): tanhf
+ *       saturates exactly there, so the exact form would yield 0 * inf = NaN.
+ */
+static void __af_gelu(g_page_t *page, int n_id) {
+    float *Z = &page->z.ptr[n_id];
+    float *Y = &page->y.ptr[n_id];
+
+    float *dY_dZ = &page->dy_dz.ptr[n_id];
+
+    const float z = *Z;
+
+    if (z >= 10.0f) { // saturated: GELU(z) == z, derivative 1
+        *Y     = z;
+        *dY_dZ = 1.0f;
+    } else if (z <= -10.0f) { // saturated: GELU(z) == 0, derivative 0
+        *Y     = 0.0f;
+        *dY_dZ = 0.0f;
+    } else {
+        const float u = 0.79788456f * z * (1.0f + 0.044715f * z * z);
+        const float t = tanhf(u);
+
+        *Y = 0.5f * z * (1.0f + t);
+
+        const float du = 0.79788456f * (1.0f + 0.134145f * z * z);
+
+        *dY_dZ = (0.5f * (1.0f + t)) + (0.5f * z * (1.0f - (t * t)) * du);
+    }
+}
+
+/**
+ * @brief HARD_SWISH activation: y = z*clamp(z + 3, 0, 6)/6.
+ *
+ * @p page->af_args is unused.
+ *
+ * @param[in] page  Page owning the @c z/@c y/@c dy_dz buffers.
+ * @param[in] n_id  Neuron index within the page.
+ *
+ * @note Derivative dy/dz = 0 for z <= -3, (2*z + 3)/6 for -3 < z < 3 and 1
+ *       for z >= 3; at the two kinks the one-sided subgradient is selected.
+ */
+static void __af_hard_swish(g_page_t *page, int n_id) {
+    float *Z = &page->z.ptr[n_id];
+    float *Y = &page->y.ptr[n_id];
+
+    float *dY_dZ = &page->dy_dz.ptr[n_id];
+
+    const float z = *Z;
+    const float r = z + 3.0f;
+
+    if (r <= 0.0f) {
+        *Y     = 0.0f;
+        *dY_dZ = 0.0f;
+    } else if (r >= 6.0f) {
+        *Y     = z;
+        *dY_dZ = 1.0f;
+    } else {
+        *Y     = z * r * (1.0f / 6.0f);
+        *dY_dZ = (2.0f * z + 3.0f) * (1.0f / 6.0f);
+    }
+}
+
+/**
  * @brief SIGMOID activation: y = 1 / (1 + exp(-z)).
  *
  * Logistic activation, output in (0, 1).
@@ -317,6 +388,14 @@ static g_act_func_call_t __af_resolve(g_page_t *page) {
 
             case SOFTPLUS: {
                 rvalue = __af_softplus;
+            } break;
+
+            case GELU: {
+                rvalue = __af_gelu;
+            } break;
+
+            case HARD_SWISH: {
+                rvalue = __af_hard_swish;
             } break;
 
             case SIGMOID: {

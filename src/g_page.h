@@ -74,6 +74,8 @@ typedef enum g_act_func_type_t {
     SWISH,      // for hidden layers (Deep FFN, CNN)
     ELU,        // for hidden layers (Deep FFN, CNN)
     SOFTPLUS,   // for hidden layers (BNN, GAN, VAE)
+    GELU,       // for hidden layers (Deep FFN, Transformer)
+    HARD_SWISH, // for hidden layers (CNN, mobile models)
     SIGMOID,    // for output layer (binary classification)
     SOFTMAX,    // for output layer (multi-class classification)
     UNKNOWN = -1

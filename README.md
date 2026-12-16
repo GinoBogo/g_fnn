@@ -107,6 +107,8 @@ Some of the most commonly used Activation Functions and their layer-by-layer app
 | PRELU      | for hidden layers (Deep FFN, CNN)            |
 | SWISH      | for hidden layers (Deep FFN, CNN)            |
 | ELU        | for hidden layers (Deep FFN, CNN)            |
+| GELU       | for hidden layers (Deep FFN, Transformer)    |
+| HARD_SWISH | for hidden layers (CNN, mobile models)       |
 | SIGMOID    | for output layer (binary classification)     |
 | SOFTMAX    | for output layer (multi-class classification)|
 
@@ -123,10 +125,12 @@ An overview of the aforementioned Activation Functions, including their definiti
 | PRELU | $g(z) = \beta z \ \ \ \text{if } z \leq 0; \ \ \ g(z) = z \ \ \ \text{if } z > 0$ | $g'(z) = \beta \ \ \ \text{if } z \leq 0; \ \ \ g'(z) = 1 \ \ \ \text{if } z > 0$ |
 | SWISH | $g(z) = z \cdot \sigma(z)$ | $g'(z) = g(z) + \sigma(z) [1 - g(z)]$ |
 | ELU | $g(z) = \alpha (e^z - 1) \ \ \ \text{if } z \leq 0; \ \ \ g(z) = z \ \ \ \text{if } z > 0$ | $g'(z) = g(z) + \alpha \ \ \ \ \text{if } z \leq 0; \ \ \ g'(z) = 1 \ \ \ \text{if } z > 0$ |
+| GELU | $g(z) = 0.5 z [1 + \tanh(\sqrt{2/\pi}(z + 0.044715 z^3))]$ | $g'(z) = 0.5 [1 + \tanh(u)] + 0.5 z [1 - \tanh^2(u)] \sqrt{2/\pi}(1 + 0.134145 z^2)$, with $u = \sqrt{2/\pi}(z + 0.044715 z^3)$ |
+| HARD_SWISH | $g(z) = z \cdot \frac{\text{clip}(z + 3, 0, 6)}{6}$ | $g'(z) = 0 \ \text{if } z \leq -3; \ \frac{2z + 3}{6} \ \text{if } -3 < z < 3; \ 1 \ \text{if } z \geq 3$ |
 | SIGMOID | $g(z) = \sigma(z) = \frac{1}{1 + e^{-z}}$ | $g'(z) = \sigma(z) [1 - \sigma(z)]$ |
 | SOFTMAX | $g(z_j) = \frac{e^{(z_j -z_{max})}}{\sum_i e^{(z_i -z_{max})}}$ | $g'(z_j) = g(z_j) [1 - g(z_j)]$ |
 
-Leaky ReLU and PReLU look identical at first, but Leaky ReLU uses a fixed small slope ($\alpha$, typically 0.01) for negative values, while PReLU learns the slope ($\beta$) during training, providing more flexibility. Softmax should be used for the output layer in conjunction with a cross-entropy loss function.
+Leaky ReLU and PReLU look identical at first, but Leaky ReLU uses a fixed small slope ($\alpha$, typically 0.01) for negative values, while PReLU learns the slope ($\beta$) during training, providing more flexibility. Softmax should be used for the output layer in conjunction with a cross-entropy loss function. GELU (tanh approximation) is a smooth hidden-layer activation that saturates to the identity branch for $z \geq 10$ and to zero for $z \leq -10$, avoiding overflow in its derivative; Hard Swish is the piecewise clamped variant of Swish, using the one-sided subgradient at the $z = \pm 3$ kinks.
 
 ### Error Functions
 Error Functions, also known as Loss Functions or Cost Functions, are used to measure the difference between the **predicted output** of a neural network and the **actual output**. The goal is to minimize this difference, which is typically achieved through optimization algorithms.

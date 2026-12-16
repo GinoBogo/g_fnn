@@ -77,6 +77,8 @@ ACTIVATION_FUNCTIONS = [
     "SWISH",
     "ELU",
     "SOFTPLUS",
+    "GELU",
+    "HARD_SWISH",
     "SIGMOID",
     "SOFTMAX",
 ]
@@ -85,12 +87,14 @@ AF_ARGS_INIT = {
     "LINEAR": ("{0.0f}", 1),
     "TANH": ("{0.0f}", 1),
     "RELU": ("{0.0f}", 1),
-    "SIGMOID": ("{0.0f}", 1),
     "LEAKY_RELU": ("{0.01f}", 1),
     "PRELU": ("{0.01f}", 1),
     "SWISH": ("{0.01f}", 1),
     "ELU": ("{0.01f}", 1),
     "SOFTPLUS": ("{0.0f}", 1),
+    "GELU": ("{0.0f}", 1),
+    "HARD_SWISH": ("{0.0f}", 1),
+    "SIGMOID": ("{0.0f}", 1),
     "SOFTMAX": ("{0.0f, 0.0f}", 2),
 }
 

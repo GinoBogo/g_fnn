@@ -462,6 +462,72 @@ static void test_softplus_extremes(void) {
     storage_free(&s);
 }
 
+static void test_gelu_hard_swish(void) {
+    Storage    s;
+    g_page_t   page;
+    g_neuron_t neuron;
+
+    storage_alloc(&s, 1, 1, 1);
+    page_fill(&page, &s, 0, 1, 1, GELU, 1, 0.01f);
+
+    g_neuron_link(&neuron);
+    CHECK(neuron.Create(&neuron, &page, 0) == true, "gelu: create");
+
+    page.z.ptr[0] = 0.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(fabsf(page.y.ptr[0]) < 1e-6f, "gelu: z=0 is 0");
+    CHECK(fabsf(page.dy_dz.ptr[0] - 0.5f) < 1e-6f, "gelu: z=0 deriv 0.5");
+
+    page.z.ptr[0] = 1.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(fabsf(page.y.ptr[0] - 0.84119199f) < 1e-4f, "gelu: z=1 value");
+    CHECK(fabsf(page.dy_dz.ptr[0] - 1.08296408f) < 1e-4f, "gelu: z=1 deriv");
+
+    page.z.ptr[0] = -1.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(fabsf(page.y.ptr[0] + 0.15880801f) < 1e-4f, "gelu: z=-1 value");
+    CHECK(fabsf(page.dy_dz.ptr[0] + 0.08296408f) < 1e-4f, "gelu: z=-1 deriv");
+
+    page.z.ptr[0] = 1000.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(isfinite(page.y.ptr[0]) && (fabsf(page.y.ptr[0] - 1000.0f) < 1e-3f), "gelu: z=+1000 saturated value");
+    CHECK(page.dy_dz.ptr[0] == 1.0f, "gelu: z=+1000 deriv 1");
+
+    page.z.ptr[0] = -1000.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(isfinite(page.y.ptr[0]) && (fabsf(page.y.ptr[0]) < 1e-6f), "gelu: z=-1000 saturated value");
+    CHECK(page.dy_dz.ptr[0] == 0.0f, "gelu: z=-1000 deriv 0");
+
+    neuron.Destroy(&neuron);
+    storage_free(&s);
+
+    storage_alloc(&s, 1, 1, 1);
+    page_fill(&page, &s, 0, 1, 1, HARD_SWISH, 1, 0.01f);
+
+    g_neuron_link(&neuron);
+    CHECK(neuron.Create(&neuron, &page, 0) == true, "hard_swish: create");
+
+    const float hz[] = {0.0f, 1.0f, -2.0f, 3.0f, -3.0f, 4.0f, -4.0f};
+    const float hy[] = {0.0f, 0.6666667f, -0.3333333f, 3.0f, 0.0f, 4.0f, 0.0f};
+    const float hd[] = {0.5f, 0.8333333f, -0.1666667f, 1.0f, 0.0f, 1.0f, 0.0f};
+
+    for (int i = 0; i < 7; ++i) {
+        char label[64];
+
+        page.z.ptr[0] = hz[i];
+        neuron.Step_Forward_Y(&neuron);
+
+        snprintf(label, sizeof(label), "hard_swish: z=%.0f value", (double)hz[i]);
+        CHECK(fabsf(page.y.ptr[0] - hy[i]) < 1e-5f, label);
+
+        snprintf(label, sizeof(label), "hard_swish: z=%.0f deriv", (double)hz[i]);
+        CHECK(fabsf(page.dy_dz.ptr[0] - hd[i]) < 1e-5f, label);
+    }
+
+    neuron.Destroy(&neuron);
+    storage_free(&s);
+}
+
 static void test_init_rows_differ(void) {
     const g_act_func_type_t acts[2] = {SOFTPLUS, LINEAR};
 
@@ -757,10 +823,10 @@ static void test_gradient_checks(void) {
     }
 
     // every hidden activation -> sigmoid output
-    const g_act_func_type_t hidden_acts[] = {LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, SIGMOID, SOFTMAX};
-    const char             *names[] = {"LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "SIGMOID", "SOFTMAX"};
+    const g_act_func_type_t hidden_acts[] = {LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH, SIGMOID, SOFTMAX};
+    const char             *names[] = {"LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID", "SOFTMAX"};
 
-    for (int a = 0; a < 10; ++a) {
+    for (int a = 0; a < 12; ++a) {
         const int               dims[] = {2, 4, 2};
         const g_act_func_type_t acts[] = {hidden_acts[a], SIGMOID};
         int                     afl[2] = {1, 1};
@@ -789,6 +855,7 @@ int main(void) {
     test_page_validation();
     test_neuron_standalone_check();
     test_softplus_extremes();
+    test_gelu_hard_swish();
     test_init_rows_differ();
     test_step_order();
     test_recreate_network();

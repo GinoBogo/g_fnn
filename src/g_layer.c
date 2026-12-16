@@ -179,11 +179,11 @@ static void Destroy(struct g_layer_t *self) {
 /**
  * @brief Randomize all weight rows of this layer.
  *
- * He-uniform init for RELU/LEAKY_RELU/PRELU/SWISH/ELU, Xavier-uniform for
- * LINEAR/TANH/SOFTPLUS/SIGMOID/SOFTMAX (defensive Xavier for any other type,
- * unreachable after Create validation). Each row's last element (bias) is set
- * to @p bias. Samples come from the global generator; see g_network
- * Init_Weights_Seeded for reproducible seeding.
+ * He-uniform init for RELU/LEAKY_RELU/PRELU/SWISH/ELU/GELU/HARD_SWISH,
+ * Xavier-uniform for LINEAR/TANH/SOFTPLUS/SIGMOID/SOFTMAX (defensive Xavier
+ * for any other type, unreachable after Create validation). Each row's last
+ * element (bias) is set to @p bias. Samples come from the global generator;
+ * see g_network Init_Weights_Seeded for reproducible seeding.
  *
  * @param[in,out] self  Layer to initialize.
  * @param[in]     bias  Bias value for every neuron.
@@ -203,7 +203,9 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
             case LEAKY_RELU:
             case PRELU:
             case SWISH:
-            case ELU: {
+            case ELU:
+            case GELU:
+            case HARD_SWISH: {
                 for (int j = 0; j < fan_out; ++j) {
                     float *Wj = f_matrix_row(&self->page->w, j);
 
