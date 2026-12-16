@@ -5,7 +5,9 @@
 # @date April, 2025
 # @author Gino Francesco Bogo
 
+import argparse
 import datetime
+import os
 
 HEADER_H = """
 // -----------------------------------------------------------------------------
@@ -80,17 +82,18 @@ ACTIVATION_FUNCTIONS = [
 ]
 
 AF_ARGS_INIT = {
-    "LINEAR":    ("{0.0f}", 1),
-    "TANH":      ("{0.0f}", 1),
-    "RELU":      ("{0.0f}", 1),
-    "SIGMOID":   ("{0.0f}", 1),
-    "LEAKY_RELU":("{0.01f}", 1),
-    "PRELU":     ("{0.01f}", 1),
-    "SWISH":     ("{0.01f}", 1),
-    "ELU":       ("{0.01f}", 1),
-    "SOFTPLUS":  ("{0.0f}", 1),
-    "SOFTMAX":   ("{0.0f, 0.0f}", 2)
+    "LINEAR": ("{0.0f}", 1),
+    "TANH": ("{0.0f}", 1),
+    "RELU": ("{0.0f}", 1),
+    "SIGMOID": ("{0.0f}", 1),
+    "LEAKY_RELU": ("{0.01f}", 1),
+    "PRELU": ("{0.01f}", 1),
+    "SWISH": ("{0.01f}", 1),
+    "ELU": ("{0.01f}", 1),
+    "SOFTPLUS": ("{0.0f}", 1),
+    "SOFTMAX": ("{0.0f, 0.0f}", 2),
 }
+
 
 def prompt_layers():
     while True:
@@ -106,7 +109,11 @@ def prompt_layers():
     for i in range(n_layers):
         while True:
             try:
-                n = int(input(f"Number of neurons in layer {i} ({'input' if i==0 else 'output' if i==n_layers-1 else 'hidden'}): "))
+                n = int(
+                    input(
+                        f"Number of neurons in layer {i} ({'input' if i == 0 else 'output' if i == n_layers - 1 else 'hidden'}): "
+                    )
+                )
                 if n < 1:
                     print("Must be at least 1.")
                     continue
@@ -115,6 +122,7 @@ def prompt_layers():
             except ValueError:
                 print("Please enter a valid integer.")
     return layers
+
 
 def prompt_activations(n_hidden_output):
     print("\nAvailable activation functions:")
@@ -128,7 +136,9 @@ def prompt_activations(n_hidden_output):
         else:
             default_idx = ACTIVATION_FUNCTIONS.index("SIGMOID")
         while True:
-            inp = input(f"Select activation for layer {i+1} [{default_idx}]: ").strip()
+            inp = input(
+                f"Select activation for layer {i + 1} [{default_idx}]: "
+            ).strip()
             if not inp:
                 idx = default_idx
             else:
@@ -144,11 +154,12 @@ def prompt_activations(n_hidden_output):
                 print("Please enter a valid index from the list.")
     return activations
 
+
 def prompt_learning_rates(n_hidden_output):
     learning_rates = []
     for i in range(n_hidden_output):
         while True:
-            lr = input(f"Learning rate for layer {i+1} (default 0.01): ").strip()
+            lr = input(f"Learning rate for layer {i + 1} (default 0.01): ").strip()
             if not lr:
                 lr = "0.01"
             try:
@@ -157,6 +168,7 @@ def prompt_learning_rates(n_hidden_output):
             except ValueError:
                 print("Please enter a valid number.")
     return learning_rates
+
 
 def generate_data_arrays(layers, activations, learning_rates):
     n_layers = len(layers)
@@ -168,20 +180,35 @@ def generate_data_arrays(layers, activations, learning_rates):
             block.append(("float", f"{lname}_Y[{layers[i]}]", "= {0.0f};"))  # vector
             lines.append(f"// layer {i}: input layer")
         else:
-            act = activations[i-1]
-            lr = learning_rates[i-1]
-            af_args_init, af_args_len = AF_ARGS_INIT.get(act, ("{0.0f}", 1))
-            lines.append(f"// layer {i}: {'output' if i == n_layers-1 else 'hidden'} layer")
-            block.append(("float", f"{lname}_W[{layers[i]}][{layers[i-1]+1}]", "= {{0.0f}};"))  # matrix
-            block.extend([
-                ("float",             f"{lname}_Z[{layers[i]}]",        "= {0.0f};"),  # vector
-                ("float",             f"{lname}_Y[{layers[i]}]",        "= {0.0f};"),  # vector
-                ("float",             f"{lname}_dY_dZ[{layers[i]}]",    "= {0.0f};"),  # vector
-                ("float",             f"{lname}_dE_dY[{layers[i]}]",    "= {0.0f};"),  # vector
-                ("float",             f"{lname}_LR",                    f"= {lr}f;"),
-                ("g_act_func_type_t", f"{lname}_AF_TYPE",               f"= {act};"),
-                ("float",             f"{lname}_AF_ARGS[{af_args_len}]",f"= {af_args_init};"),  # vector
-            ])
+            act = activations[i - 1]
+            lr = learning_rates[i - 1]
+            if act == "PRELU":
+                # PRELU needs one slope per neuron in this layer
+                af_args_len = layers[i]
+                af_args_init = "{" + ", ".join(["0.01f"] * af_args_len) + "}"
+            else:
+                af_args_init, af_args_len = AF_ARGS_INIT.get(act, ("{0.0f}", 1))
+            lines.append(
+                f"// layer {i}: {'output' if i == n_layers - 1 else 'hidden'} layer"
+            )
+            block.append(
+                ("float", f"{lname}_W[{layers[i]}][{layers[i - 1] + 1}]", "= {{0.0f}};")
+            )  # matrix
+            block.extend(
+                [
+                    ("float", f"{lname}_Z[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_Y[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_dY_dZ[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_dE_dY[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_LR", f"= {lr}f;"),
+                    ("g_act_func_type_t", f"{lname}_AF_TYPE", f"= {act};"),
+                    (
+                        "float",
+                        f"{lname}_AF_ARGS[{af_args_len}]",
+                        f"= {af_args_init};",
+                    ),  # vector
+                ]
+            )
         # Alignment
         max_type = max(len(t) for t, n, v in block)
         max_name = max(len(n) for t, n, v in block)
@@ -189,9 +216,10 @@ def generate_data_arrays(layers, activations, learning_rates):
             lines.append(f"{t.ljust(max_type)} {n.ljust(max_name)} {v}")
         lines.append("")  # Blank line between layers
     # Target output (for last layer)
-    lines.append(f"// layer {n_layers-1}: actual outputs (Y target)")
+    lines.append(f"// layer {n_layers - 1}: actual outputs (Y target)")
     lines.append(f"float OUT_YT[{layers[-1]}] = {{0.0f}};\n")  # vector
     return "\n".join(lines)
+
 
 def generate_linking_body(layers):
     n_layers = len(layers)
@@ -204,25 +232,25 @@ def generate_linking_body(layers):
             x_name = "L00_Y"
             x_len = "SIZEOF(L00_Y)"
         else:
-            x_name = f"L{i-1:02d}_Y"
-            x_len = f"SIZEOF(L{i-1:02d}_Y)"
+            x_name = f"L{i - 1:02d}_Y"
+            x_len = f"SIZEOF(L{i - 1:02d}_Y)"
         assigns = [
-            ("l_id",        f"{idx}"),
-            ("x.ptr",       f"{x_name}"),
-            ("x.len",       f"{x_len}"),
-            ("w.ptr",       f"(float *){lname}_W"),
-            ("w.row",       f"SIZEOF({lname}_W)"),
-            ("w.col",       f"SIZEOF({lname}_W[0])"),
-            ("z.ptr",       f"{lname}_Z"),
-            ("z.len",       f"SIZEOF({lname}_Z)"),
-            ("y.ptr",       f"{lname}_Y"),
-            ("y.len",       f"SIZEOF({lname}_Y)"),
-            ("dy_dz.ptr",   f"{lname}_dY_dZ"),
-            ("dy_dz.len",   f"SIZEOF({lname}_dY_dZ)"),
-            ("de_dy.ptr",   f"{lname}_dE_dY"),
-            ("de_dy.len",   f"SIZEOF({lname}_dE_dY)"),
-            ("lr",          f"{lname}_LR"),
-            ("af_type",     f"{lname}_AF_TYPE"),
+            ("l_id", f"{idx}"),
+            ("x.ptr", f"{x_name}"),
+            ("x.len", f"{x_len}"),
+            ("w.ptr", f"(float *){lname}_W"),
+            ("w.row", f"SIZEOF({lname}_W)"),
+            ("w.col", f"SIZEOF({lname}_W[0])"),
+            ("z.ptr", f"{lname}_Z"),
+            ("z.len", f"SIZEOF({lname}_Z)"),
+            ("y.ptr", f"{lname}_Y"),
+            ("y.len", f"SIZEOF({lname}_Y)"),
+            ("dy_dz.ptr", f"{lname}_dY_dZ"),
+            ("dy_dz.len", f"SIZEOF({lname}_dY_dZ)"),
+            ("de_dy.ptr", f"{lname}_dE_dY"),
+            ("de_dy.len", f"SIZEOF({lname}_dE_dY)"),
+            ("lr", f"{lname}_LR"),
+            ("af_type", f"{lname}_AF_TYPE"),
             ("af_args.ptr", f"{lname}_AF_ARGS"),
             ("af_args.len", f"SIZEOF({lname}_AF_ARGS)"),
         ]
@@ -233,36 +261,83 @@ def generate_linking_body(layers):
             lines.append(f"    page[{idx}].{field.ljust(max_field)} = {value};")
     return "\n".join(lines)
 
+
 def main():
+    parser = argparse.ArgumentParser(
+        description="Generate fnn_layout.h/.c. Options not given are prompted for interactively."
+    )
+    parser.add_argument(
+        "--layers", help="Neuron counts per layer, comma-separated, e.g. 7,20,20,10"
+    )
+    parser.add_argument(
+        "--activations",
+        help="Activations for hidden+output layers, comma-separated, e.g. LEAKY_RELU,LEAKY_RELU,SIGMOID",
+    )
+    parser.add_argument(
+        "--learning-rates",
+        help="Learning rates for hidden+output layers, comma-separated, e.g. 0.01,0.02,0.03",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=".",
+        help="Directory for fnn_layout.h/.c (default: current directory)",
+    )
+    args = parser.parse_args()
+
     print("Feedforward Neural Network Layout Generator (.h/.c)")
-    layers = prompt_layers()
+
+    if args.layers:
+        try:
+            layers = [int(x) for x in args.layers.split(",")]
+        except ValueError:
+            parser.error("--layers must be comma-separated integers")
+        if len(layers) < 2 or any(n < 1 for n in layers):
+            parser.error("--layers needs at least 2 layers with at least 1 neuron each")
+    else:
+        layers = prompt_layers()
     n_layers = len(layers)
     n_pages = n_layers - 1  # Only hidden and output layers
-    activations = prompt_activations(n_pages)
-    learning_rates = prompt_learning_rates(n_pages)
-    date = datetime.datetime.now().strftime('%B, %Y')
+
+    if args.activations:
+        activations = [a.strip().upper() for a in args.activations.split(",")]
+        if len(activations) != n_pages or any(
+            a not in ACTIVATION_FUNCTIONS for a in activations
+        ):
+            parser.error(
+                f"--activations needs {n_pages} names from: {', '.join(ACTIVATION_FUNCTIONS)}"
+            )
+    else:
+        activations = prompt_activations(n_pages)
+
+    if args.learning_rates:
+        try:
+            learning_rates = [float(x) for x in args.learning_rates.split(",")]
+        except ValueError:
+            parser.error("--learning-rates must be comma-separated numbers")
+        if len(learning_rates) != n_pages:
+            parser.error(f"--learning-rates needs {n_pages} values")
+    else:
+        learning_rates = prompt_learning_rates(n_pages)
+
+    date = datetime.datetime.now().strftime("%B, %Y")
 
     # --- Generate header file ---
-    with open("fnn_layout.h", 'w') as f:
-        f.write(HEADER_H.format(
-            date=date,
-            n_pages=n_pages,
-            out_size=layers[-1]
-        ))
+    with open(os.path.join(args.output_dir, "fnn_layout.h"), "w") as f:
+        f.write(HEADER_H.format(date=date, n_pages=n_pages, out_size=layers[-1]))
 
     print("Header file 'fnn_layout.h' generated successfully.")
 
     # --- Generate source file ---
     data_arrays = generate_data_arrays(layers, activations, learning_rates)
     linking_body = generate_linking_body(layers)
-    with open("fnn_layout.c", 'w') as f:
-        f.write(HEADER_C.format(
-            date=date,
-            data_arrays=data_arrays,
-            n_pages=n_pages,
-            body=linking_body
-        ))
+    with open(os.path.join(args.output_dir, "fnn_layout.c"), "w") as f:
+        f.write(
+            HEADER_C.format(
+                date=date, data_arrays=data_arrays, n_pages=n_pages, body=linking_body
+            )
+        )
     print("Source file 'fnn_layout.c' generated successfully.")
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     main()

@@ -18,6 +18,8 @@ FILE *data_reader_open(const char *filename);
 
 void data_reader_close(FILE **file);
 
+// Reads exactly one record: values_len comma-separated floats on a single
+// line. Any remainder of that line after the last value is discarded.
 bool data_reader_next_values(FILE *file, float *values_ptr, const int values_len);
 
 bool data_reader_next_vector(FILE *file, f_vector_t *vector_ptr);

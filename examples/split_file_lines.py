@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 # @file split_file_lines.py
 #
@@ -47,7 +47,7 @@ def split_file_lines(input_file, output_file1, output_file2, n):
             f"Warning: The file '{input_file}' has fewer than {n} lines. "
             f"All available lines were written to '{output_file1}'."
         )
-    except Exception as e:
+    except (OSError, ValueError) as e:
         print(f"An error occurred: {e}")
 
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 # @file convert_7segment_to_digits.py
 #
@@ -7,8 +7,8 @@
 # @author Gino Francesco Bogo
 
 
-import csv
 import argparse
+import csv
 
 # Define the 7-segment patterns for each digit (0-9)
 SEVEN_SEGMENT_PATTERNS = {
@@ -61,12 +61,20 @@ def main():
         patterns = list(reader)
 
     # Convert patterns to digits and create output
+    converted = 0
+    skipped = 0
     with open(output_file, "w", newline="") as f:
         writer = csv.writer(f)
 
         for pattern in patterns:
-            # Convert string pattern to integers
-            int_pattern = list(map(int, pattern))
+            # Convert string pattern to integers (floats are rounded, so
+            # noisy dataset rows work as well as exact patterns)
+            try:
+                int_pattern = [round(float(x)) for x in pattern]
+            except ValueError:
+                skipped += 1
+                print(f"Warning: Pattern {pattern} is not numeric, row skipped")
+                continue
 
             # Get the corresponding digit
             digit = pattern_to_digit(int_pattern)
@@ -76,8 +84,12 @@ def main():
                 output_row = [0] * 10
                 output_row[digit] = 1
                 writer.writerow(output_row)
+                converted += 1
             else:
+                skipped += 1
                 print(f"Warning: Pattern {pattern} doesn't match any digit")
+
+    print(f"Converted {converted} patterns, skipped {skipped} rows.")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 # @file copy_file_lines.py
 #
@@ -35,7 +35,7 @@ def copy_n_lines(input_file, output_file, n):
         print(
             f"Warning: The file '{input_file}' has fewer than {n} lines. Copied all available lines."
         )
-    except Exception as e:
+    except (OSError, ValueError) as e:
         print(f"An error occurred: {e}")
 
 

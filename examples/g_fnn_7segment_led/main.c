@@ -6,7 +6,6 @@
 // @author Gino Francesco Bogo
 // -----------------------------------------------------------------------------
 
-#include <libgen.h> // basename
 #include <math.h>   // INFINITY
 #include <stdio.h>  // FILE, NULL, fprintf, printf, puts
 #include <stdlib.h> // atexit, exit
@@ -45,8 +44,8 @@ typedef enum {
 // -----------------------------------------------------------------------------
 
 char *fnn_weights_cfg = "fnn_weights.cfg";
-char *fnn_dataset_set = "fnn_dataset.set";
-char *fnn_outputs_set = "fnn_outputs.set";
+char *fnn_dataset_set = "fnn_dataset.set1";
+char *fnn_outputs_set = "fnn_output.set1";
 char *fnn_weights_out = "fnn_weights.out";
 char *fnn_outputs_out = "fnn_outputs.out";
 
@@ -55,6 +54,18 @@ FILE *file_dataset_set = NULL;
 FILE *file_outputs_set = NULL;
 FILE *file_weights_out = NULL;
 FILE *file_outputs_out = NULL;
+
+static const char *program_name(const char *path) {
+    const char *name = (path != NULL) ? path : "";
+
+    for (const char *p = name; *p != '\0'; ++p) {
+        if (*p == '/') {
+            name = p + 1; // part after the last path separator
+        }
+    }
+
+    return name;
+}
 
 static void cleanup_resources(void) {
     data_reader_close(&file_weights_cfg);
@@ -104,12 +115,17 @@ static void training_mode(g_network_t *network, g_pages_t *pages) {
 
     const int L = pages->len - 1;
 
+    int total_inputs  = 0;
+    int total_targets = 0;
+
     // load dataset from file
     while (data_reader_next_vector(file_dataset_set, &pages->ptr[0].x)) {
+        total_inputs++;
         network->Step_Forward(network);
 
         // load actual outputs from file
         if (data_reader_next_vector(file_outputs_set, &actual_outputs)) {
+            total_targets++;
             network->Step_Errors(network, &actual_outputs);
 
             network->Step_Adjust(network);
@@ -122,6 +138,10 @@ static void training_mode(g_network_t *network, g_pages_t *pages) {
             network->Destroy(network);
             exit(ERR_DATA);
         }
+    }
+
+    if (total_inputs != total_targets) {
+        printf("[WARN] Input/target row count mismatch: %d inputs, %d targets\n", total_inputs, total_targets);
     }
 
     save_weights_to_file(file_weights_out, pages);
@@ -165,11 +185,14 @@ static void validation_mode(g_network_t *network, g_pages_t *pages) {
     const int L = pages->len - 1;
     const int P = pages->ptr[L].y.len;
 
-    int total_samples = 0;
-    int total_errors  = 0;
+    int   total_samples = 0;
+    int   total_errors  = 0;
+    int   total_inputs  = 0;
+    float binarized[SIZEOF(OUT_YT)];
 
     // load dataset from file
     while (data_reader_next_vector(file_dataset_set, &pages->ptr[0].x)) {
+        total_inputs++;
         network->Step_Forward(network);
 
         float y_max = -INFINITY;
@@ -179,31 +202,42 @@ static void validation_mode(g_network_t *network, g_pages_t *pages) {
             }
         }
 
+        // binarize into a copy, leaving the network output untouched
         for (int i = 0; i < P; ++i) {
-            float y_val = pages->ptr[L].y.ptr[i];
-
-            pages->ptr[L].y.ptr[i] = (y_val < y_max) ? 0.0f : 1.0f;
+            binarized[i] = (pages->ptr[L].y.ptr[i] < y_max) ? 0.0f : 1.0f;
         }
 
         if (data_reader_next_vector(file_outputs_set, &actual_outputs)) {
             total_samples++;
 
             for (int i = 0; i < P; ++i) {
-                if (pages->ptr[L].y.ptr[i] != actual_outputs.ptr[i]) {
+                if (binarized[i] != actual_outputs.ptr[i]) {
                     total_errors++;
                     break;
                 }
             }
         }
 
-        // save outputs to file
-        if (!data_writer_next_vector(file_outputs_out, &pages->ptr[L].y)) {
+        // save binarized outputs to file
+        f_vector_t binarized_vector;
+        binarized_vector.ptr = binarized;
+        binarized_vector.len = P;
+
+        if (!data_writer_next_vector(file_outputs_out, &binarized_vector)) {
             network->Destroy(network);
             exit(ERR_DATA);
         }
     }
 
-    float accuracy = (float)(total_samples - total_errors) / (float)total_samples;
+    if (total_inputs != total_samples) {
+        printf("[WARN] Input/target row count mismatch: %d inputs, %d targets\n", total_inputs, total_samples);
+    }
+
+    if (total_samples == 0) {
+        printf("[WARN] No samples validated\n");
+    }
+
+    const float accuracy = (total_samples > 0) ? (float)(total_samples - total_errors) / (float)total_samples : 0.0f;
     printf("[INFO] Total samples processed: %d\n", total_samples);
     printf("[INFO] Total errors recognised: %d\n", total_errors);
     printf("[INFO] Neural Network accuracy: %.1f%%\n", 100.0f * accuracy);
@@ -214,7 +248,7 @@ static void validation_mode(g_network_t *network, g_pages_t *pages) {
 // -----------------------------------------------------------------------------
 
 static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
-    const char *filename = basename(argv[0]);
+    const char *filename = program_name(argv[0]);
 
     if (argc == 1) {
         fprintf(stderr, "Error: No arguments provided\n");
@@ -222,19 +256,24 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
         exit(ERR_ARGS);
     }
 
+    int mode_set = 0;
+
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
 
         if ((strcmp(arg, "--train") == 0) || (strcmp(arg, "-t") == 0)) {
-            *mode = TRAINING;
+            *mode    = TRAINING;
+            mode_set = 1;
         }
 
         else if ((strcmp(arg, "--infer") == 0) || (strcmp(arg, "-i") == 0)) {
-            *mode = INFERENCE;
+            *mode    = INFERENCE;
+            mode_set = 1;
         }
 
         else if ((strcmp(arg, "--valid") == 0) || (strcmp(arg, "-v") == 0)) {
-            *mode = VALIDATION;
+            *mode    = VALIDATION;
+            mode_set = 1;
         }
 
         else if ((strcmp(arg, "--help") == 0) || (strcmp(arg, "-h") == 0)) {
@@ -309,6 +348,12 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
             fprintf(stderr, "For more information use: %s --help\n", filename);
             exit(ERR_ARGS);
         }
+    }
+
+    if (!mode_set) {
+        fprintf(stderr, "Error: No mode provided (-t, -i or -v)\n");
+        fprintf(stderr, "For more information use: %s --help\n", filename);
+        exit(ERR_ARGS);
     }
 }
 

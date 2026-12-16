@@ -30,7 +30,7 @@ FILE *data_writer_open(const char *filename) {
 }
 
 void data_writer_close(FILE **file) {
-    if (*file != NULL) {
+    if ((file != NULL) && (*file != NULL)) {
         fclose(*file);
         *file = NULL;
     }

@@ -55,7 +55,7 @@ FILE *data_reader_open(const char *filename) {
 }
 
 void data_reader_close(FILE **file) {
-    if (*file != NULL) {
+    if ((file != NULL) && (*file != NULL)) {
         fclose(*file);
         *file = NULL;
     }
