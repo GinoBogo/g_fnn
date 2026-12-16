@@ -62,17 +62,6 @@ typedef struct g_neurons_t {
 extern void g_neuron_link(g_neuron_t *self);
 
 /**
- * @brief Validate that a page can host the neuron with index @p n_id.
- *
- * @param[in] page  Page to validate.
- * @param[in] n_id  Zero-based neuron index.
- * @return true if @p page is non-NULL, @p n_id is within the @c z, @c y and @c
- *         dy_dz lengths, and the @c x, @c w, @c z, @c y and @c dy_dz pointers
- *         are non-NULL; false otherwise.
- */
-extern bool g_neuron_page_check(g_page_t *page, int n_id);
-
-/**
  * @brief Map an activation type to its elementwise implementation callback.
  *
  * @param[in] af_type  Activation type to resolve.

@@ -385,17 +385,44 @@ static bool _af_args_check(g_page_t *page) {
     return rvalue;
 }
 
+/**
+ * @brief Validate that a page can host the neuron with index @p n_id.
+ *
+ * @param[in] page  Page to validate.
+ * @param[in] n_id  Zero-based neuron index.
+ * @return true if @p page is non-NULL, @p n_id is within the @c z, @c y and @c
+ *         dy_dz lengths, and the @c x, @c w, @c z, @c y and @c dy_dz pointers
+ *         are non-NULL; false otherwise.
+ */
+static bool _neuron_page_check(g_page_t *page, int n_id) {
+    bool rvalue = page != NULL;
+
+    if (rvalue) {
+        // prevent out-of-bounds access to Z (and then W, Y and dY_dZ)
+        rvalue = rvalue && (n_id >= 0);
+        rvalue = rvalue && (page->z.len > n_id);
+        rvalue = rvalue && (page->y.len > n_id);
+        rvalue = rvalue && (page->dy_dz.len > n_id);
+        rvalue = rvalue && (page->x.ptr != NULL);
+        rvalue = rvalue && (page->w.ptr != NULL);
+        rvalue = rvalue && (page->z.ptr != NULL);
+        rvalue = rvalue && (page->y.ptr != NULL);
+        rvalue = rvalue && (page->dy_dz.ptr != NULL);
+    }
+
+    return rvalue;
+}
+
 // -----------------------------------------------------------------------------
 // SECTION: public API
 
-bool              g_neuron_page_check(g_page_t *page, int n_id);
 g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type);
 
 static bool Create(struct g_neuron_t *self, g_page_t *page, int n_id) {
     bool rvalue = false;
 
     if (self != NULL) {
-        rvalue = g_neuron_page_check(page, n_id);
+        rvalue = _neuron_page_check(page, n_id);
 
         // Resolve and validate BEFORE mutating the shared page, so a failed
         // Create never leaves a stale page->af_call behind.
@@ -517,34 +544,6 @@ void g_neuron_link(g_neuron_t *self) {
         self->Step_Forward_Z = Step_Forward_Z;
         self->Step_Forward_Y = Step_Forward_Y;
     }
-}
-
-/**
- * @brief Validate that a page can host the neuron with index @p n_id.
- *
- * @param[in] page  Page to validate.
- * @param[in] n_id  Zero-based neuron index.
- * @return true if @p page is non-NULL, @p n_id is within the @c z, @c y and @c
- *         dy_dz lengths, and the @c x, @c w, @c z, @c y and @c dy_dz pointers
- *         are non-NULL; false otherwise.
- */
-bool g_neuron_page_check(g_page_t *page, int n_id) {
-    bool rvalue = page != NULL;
-
-    if (rvalue) {
-        // prevent out-of-bounds access to Z (and then W, Y and dY_dZ)
-        rvalue = rvalue && (n_id >= 0);
-        rvalue = rvalue && (page->z.len > n_id);
-        rvalue = rvalue && (page->y.len > n_id);
-        rvalue = rvalue && (page->dy_dz.len > n_id);
-        rvalue = rvalue && (page->x.ptr != NULL);
-        rvalue = rvalue && (page->w.ptr != NULL);
-        rvalue = rvalue && (page->z.ptr != NULL);
-        rvalue = rvalue && (page->y.ptr != NULL);
-        rvalue = rvalue && (page->dy_dz.ptr != NULL);
-    }
-
-    return rvalue;
 }
 
 /**
