@@ -15,6 +15,7 @@
 #include <stdlib.h> // NULL
 
 // -----------------------------------------------------------------------------
+// SECTION: static helpers
 
 /**
  * @brief LINEAR activation: y = z.
@@ -347,73 +348,6 @@ static void _unsafe_reset(g_neuron_t *self) {
 }
 
 /**
- * @brief Map an activation type to its elementwise implementation callback.
- *
- * @param[in] af_type  Activation type to resolve.
- * @return The activation callback for @p af_type, or NULL for UNKNOWN /
- *         out-of-range activation types (no silent fallback).
- */
-g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type) {
-    g_act_func_call_t rvalue = NULL;
-
-    switch (af_type) {
-        case LINEAR: {
-            rvalue = _af_linear;
-        } break;
-
-        case TANH: {
-            rvalue = _af_tanh;
-        } break;
-
-        case RELU: {
-            rvalue = _af_relu;
-        } break;
-
-        case LEAKY_RELU: {
-            rvalue = _af_leaky_relu;
-        } break;
-
-        case PRELU: {
-            rvalue = _af_prelu;
-        } break;
-
-        case SWISH: {
-            rvalue = _af_swish;
-        } break;
-
-        case ELU: {
-            rvalue = _af_elu;
-        } break;
-
-        case SOFTPLUS: {
-            rvalue = _af_softplus;
-        } break;
-
-        case GELU: {
-            rvalue = _af_gelu;
-        } break;
-
-        case HARD_SWISH: {
-            rvalue = _af_hard_swish;
-        } break;
-
-        case SIGMOID: {
-            rvalue = _af_sigmoid;
-        } break;
-
-        case SOFTMAX: {
-            rvalue = _af_softmax;
-        } break;
-
-        default: { // UNKNOWN or out of range: no silent fallback
-            rvalue = NULL;
-        } break;
-    }
-
-    return rvalue;
-}
-
-/**
  * @brief Check the @c af_args requirements of a page's activation.
  *
  * LEAKY_RELU/ELU need a non-NULL pointer with len >= 1, PRELU needs len ==
@@ -451,20 +385,12 @@ static bool _af_args_check(g_page_t *page) {
     return rvalue;
 }
 
-/**
- * @brief Bind a neuron to neuron @p n_id of @p page.
- *
- * Validates the page (g_neuron_page_check), resolves the activation callback
- * and the @c af_args requirements, and only then installs @c page->af_call on
- * first creation; a callback that disagrees with the page's current @c af_type
- * is rejected. The page pointer is shallow-copied (caller keeps ownership). On
- * failure the neuron is reset via Destroy and @c _is_safe stays false.
- *
- * @param[in,out] self  Linked neuron object (see g_neuron_link).
- * @param[in]     page  Page to bind to.
- * @param[in]     n_id  Zero-based neuron index within @p page.
- * @return true on success; false if @p self is NULL or validation fails.
- */
+// -----------------------------------------------------------------------------
+// SECTION: public API
+
+bool              g_neuron_page_check(g_page_t *page, int n_id);
+g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type);
+
 static bool Create(struct g_neuron_t *self, g_page_t *page, int n_id) {
     bool rvalue = false;
 
@@ -616,6 +542,73 @@ bool g_neuron_page_check(g_page_t *page, int n_id) {
         rvalue = rvalue && (page->z.ptr != NULL);
         rvalue = rvalue && (page->y.ptr != NULL);
         rvalue = rvalue && (page->dy_dz.ptr != NULL);
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Map an activation type to its elementwise implementation callback.
+ *
+ * @param[in] af_type  Activation type to resolve.
+ * @return The activation callback for @p af_type, or NULL for UNKNOWN /
+ *         out-of-range activation types (no silent fallback).
+ */
+g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type) {
+    g_act_func_call_t rvalue = NULL;
+
+    switch (af_type) {
+        case LINEAR: {
+            rvalue = _af_linear;
+        } break;
+
+        case TANH: {
+            rvalue = _af_tanh;
+        } break;
+
+        case RELU: {
+            rvalue = _af_relu;
+        } break;
+
+        case LEAKY_RELU: {
+            rvalue = _af_leaky_relu;
+        } break;
+
+        case PRELU: {
+            rvalue = _af_prelu;
+        } break;
+
+        case SWISH: {
+            rvalue = _af_swish;
+        } break;
+
+        case ELU: {
+            rvalue = _af_elu;
+        } break;
+
+        case SOFTPLUS: {
+            rvalue = _af_softplus;
+        } break;
+
+        case GELU: {
+            rvalue = _af_gelu;
+        } break;
+
+        case HARD_SWISH: {
+            rvalue = _af_hard_swish;
+        } break;
+
+        case SIGMOID: {
+            rvalue = _af_sigmoid;
+        } break;
+
+        case SOFTMAX: {
+            rvalue = _af_softmax;
+        } break;
+
+        default: { // UNKNOWN or out of range: no silent fallback
+            rvalue = NULL;
+        } break;
     }
 
     return rvalue;

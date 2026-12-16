@@ -16,6 +16,7 @@
 #include "g_random.h" // g_random_range
 
 // -----------------------------------------------------------------------------
+// SECTION: static helpers
 
 /**
  * @brief Clear a layer's data fields, safety flag and step-order flags.
@@ -80,6 +81,9 @@ static void _xavier_uniform_init(float *weights, int fan_in, int fan_out, float 
 
     weights[fan_in] = bias;
 }
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Create the neurons of @p page's layer and bind the layer to it.

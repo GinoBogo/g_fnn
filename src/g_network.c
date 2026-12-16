@@ -16,6 +16,7 @@
 #include "g_random.h" // g_random_seed
 
 // -----------------------------------------------------------------------------
+// SECTION: static helpers
 
 /**
  * @brief Clear a network's data fields and safety flag.
@@ -35,6 +36,9 @@ static void _unsafe_reset(g_network_t *self) {
     // intrinsic
     self->_is_safe = false;
 }
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Create one layer per page and verify page chaining.
@@ -312,6 +316,38 @@ static void Step_Backward(struct g_network_t *self) {
 }
 
 /**
+ * @brief Wire a network object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-linking a live network is unsupported. Clears @c pages, empties @c layers
+ * and clears @c _is_safe.
+ *
+ * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
+ */
+void g_network_link(g_network_t *self) {
+    if (self != NULL) {
+        // variables & intrinsic
+        _unsafe_reset(self);
+
+        // functions
+        self->Create              = Create;
+        self->Destroy             = Destroy;
+        self->Init_Weights        = Init_Weights;
+        self->Init_Weights_Seeded = Init_Weights_Seeded;
+        self->Step_Forward        = Step_Forward;
+        self->Step_Errors         = Step_Errors;
+        self->Step_Adjust         = Step_Adjust;
+        self->Step_Backward       = Step_Backward;
+
+        // loss / scheduling
+        self->loss_type      = LOSS_MSE;
+        self->lr_decay       = 1.0f;
+        self->lr_multiplier  = 1.0f;
+        self->epochs_trained = 0;
+    }
+}
+
+/**
  * @brief Validate a page array before network creation.
  *
  * Requires at least two pages (@c len > 1), consecutive chaining (@c y[k].ptr
@@ -368,38 +404,6 @@ bool g_network_pages_check(g_pages_t *pages) {
     }
 
     return rvalue;
-}
-
-/**
- * @brief Wire a network object's function pointers and reset its state.
- *
- * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-linking a live network is unsupported. Clears @c pages, empties @c layers
- * and clears @c _is_safe.
- *
- * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
- */
-void g_network_link(g_network_t *self) {
-    if (self != NULL) {
-        // variables & intrinsic
-        _unsafe_reset(self);
-
-        // functions
-        self->Create              = Create;
-        self->Destroy             = Destroy;
-        self->Init_Weights        = Init_Weights;
-        self->Init_Weights_Seeded = Init_Weights_Seeded;
-        self->Step_Forward        = Step_Forward;
-        self->Step_Errors         = Step_Errors;
-        self->Step_Adjust         = Step_Adjust;
-        self->Step_Backward       = Step_Backward;
-
-        // loss / scheduling
-        self->loss_type      = LOSS_MSE;
-        self->lr_decay       = 1.0f;
-        self->lr_multiplier  = 1.0f;
-        self->epochs_trained = 0;
-    }
 }
 
 // -----------------------------------------------------------------------------

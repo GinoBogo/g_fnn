@@ -12,6 +12,20 @@
 #include <stddef.h> // NULL
 
 // -----------------------------------------------------------------------------
+// SECTION: static types
+
+/**
+ * @brief Collect the tensor views and safety state of one stage.
+ */
+typedef struct _stage_ref_t {
+    f_tensor_t *x;
+    f_tensor_t *y;
+    f_tensor_t *de_dy;
+    f_tensor_t *de_dx;
+} _stage_ref_t;
+
+// -----------------------------------------------------------------------------
+// SECTION: static helpers
 
 /**
  * @brief Reset the runner fields and step flags (function pointers untouched).
@@ -36,13 +50,6 @@ static void _unsafe_reset(g_cnn_t *self) {
  * @param[out] ref    Receives the stage tensor views.
  * @return true if @p stage is valid, safe and has a known kind.
  */
-typedef struct _stage_ref_t {
-    f_tensor_t *x;
-    f_tensor_t *y;
-    f_tensor_t *de_dy;
-    f_tensor_t *de_dx;
-} _stage_ref_t;
-
 static bool _stage_ref(const g_cnn_stage_t *stage, _stage_ref_t *ref) {
     bool rvalue = (stage != NULL) && (ref != NULL);
 
@@ -127,6 +134,70 @@ static bool _chain_check(g_cnn_stage_t *stages, int stages_len, g_pages_t *pages
 
     return rvalue;
 }
+
+/**
+ * @brief Compute the dense head's input gradient from its first page.
+ *
+ * Mirrors g_layer Step_Errors: dE/dx[i] = sum_j W[j][i] * dE/dz[j], with the
+ * exact softmax Jacobian-vector product when the first page is SOFTMAX.
+ *
+ * @param[in]  page  First dense page.
+ * @param[out] out   Output buffer with @c page->x.len floats.
+ * @return true on success; false if the page or buffers are inconsistent.
+ */
+static bool _dense_input_grad(const g_page_t *page, float *out) {
+    bool rvalue = (page != NULL) && (out != NULL);
+
+    if (rvalue) {
+        const int P = page->y.len;
+        const int N = page->x.len;
+
+        rvalue = (P > 0) &&                   //
+                 (N > 0) &&                   //
+                 (page->de_dy.ptr != NULL) && //
+                 (page->dy_dz.ptr != NULL) && //
+                 (page->w.ptr != NULL) &&     //
+                 (page->y.ptr != NULL);
+    }
+
+    if (rvalue) {
+        const int  P           = page->y.len;
+        const int  N           = page->x.len;
+        const bool is_softmax  = page->af_type == SOFTMAX;
+        f_matrix_t mat         = page->w;
+        float      softmax_sum = 0.0f;
+
+        if (is_softmax) {
+            for (int j = 0; j < P; ++j) {
+                softmax_sum += page->de_dy.ptr[j] * page->y.ptr[j];
+            }
+        }
+
+        for (int i = 0; i < N; ++i) {
+            float acc = 0.0f;
+
+            for (int j = 0; j < P; ++j) {
+                float *Wj = f_matrix_row(&mat, j);
+
+                if (Wj == NULL) {
+                    continue;
+                }
+
+                const float dE_dz =
+                    is_softmax ? (page->y.ptr[j] * (page->de_dy.ptr[j] - softmax_sum)) : (page->de_dy.ptr[j] * page->dy_dz.ptr[j]);
+
+                acc += dE_dz * Wj[i];
+            }
+
+            out[i] = acc;
+        }
+    }
+
+    return rvalue;
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Validate the chain and create the dense head.
@@ -256,67 +327,6 @@ static void Step_Forward(struct g_cnn_t *self) {
         self->_err_done = false;
         self->_adj_done = false;
     }
-}
-
-/**
- * @brief Compute the dense head's input gradient from its first page.
- *
- * Mirrors g_layer Step_Errors: dE/dx[i] = sum_j W[j][i] * dE/dz[j], with the
- * exact softmax Jacobian-vector product when the first page is SOFTMAX.
- *
- * @param[in]  page  First dense page.
- * @param[out] out   Output buffer with @c page->x.len floats.
- * @return true on success; false if the page or buffers are inconsistent.
- */
-static bool _dense_input_grad(const g_page_t *page, float *out) {
-    bool rvalue = (page != NULL) && (out != NULL);
-
-    if (rvalue) {
-        const int P = page->y.len;
-        const int N = page->x.len;
-
-        rvalue = (P > 0) &&                   //
-                 (N > 0) &&                   //
-                 (page->de_dy.ptr != NULL) && //
-                 (page->dy_dz.ptr != NULL) && //
-                 (page->w.ptr != NULL) &&     //
-                 (page->y.ptr != NULL);
-    }
-
-    if (rvalue) {
-        const int  P           = page->y.len;
-        const int  N           = page->x.len;
-        const bool is_softmax  = page->af_type == SOFTMAX;
-        f_matrix_t mat         = page->w;
-        float      softmax_sum = 0.0f;
-
-        if (is_softmax) {
-            for (int j = 0; j < P; ++j) {
-                softmax_sum += page->de_dy.ptr[j] * page->y.ptr[j];
-            }
-        }
-
-        for (int i = 0; i < N; ++i) {
-            float acc = 0.0f;
-
-            for (int j = 0; j < P; ++j) {
-                float *Wj = f_matrix_row(&mat, j);
-
-                if (Wj == NULL) {
-                    continue;
-                }
-
-                const float dE_dz =
-                    is_softmax ? (page->y.ptr[j] * (page->de_dy.ptr[j] - softmax_sum)) : (page->de_dy.ptr[j] * page->dy_dz.ptr[j]);
-
-                acc += dE_dz * Wj[i];
-            }
-
-            out[i] = acc;
-        }
-    }
-
-    return rvalue;
 }
 
 /**

@@ -14,6 +14,7 @@
 #include <stddef.h>  // NULL
 
 // -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Return a pointer to the first element of a matrix row.

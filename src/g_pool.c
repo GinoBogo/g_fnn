@@ -12,6 +12,7 @@
 #include <stddef.h> // NULL
 
 // -----------------------------------------------------------------------------
+// SECTION: static helpers
 
 /**
  * @brief Clear a pooling layer's data fields, flags and safety state.
@@ -100,6 +101,9 @@ static bool _no_alias(const void *const *ptrs, int n) {
 
     return rvalue;
 }
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Validate the layer and compute its output dimensions.

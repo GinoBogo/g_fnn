@@ -14,6 +14,9 @@
 //
 // Source: https://prng.di.unimi.it/
 
+// -----------------------------------------------------------------------------
+// SECTION: static helpers
+
 static uint32_t _state[8] = {0xBAD5EED1, //
                              0x062081DE, //
                              0xEAD3D6C8, //
@@ -54,6 +57,9 @@ static uint32_t _splitmix32(uint32_t *state) {
 
     return z ^ (z >> 15);
 }
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Seed the global pseudo-random generator.

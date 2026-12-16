@@ -16,6 +16,7 @@
 #include "g_random.h" // g_random_range
 
 // -----------------------------------------------------------------------------
+// SECTION: static helpers
 
 /**
  * @brief Clear a convolution layer's data fields, flags and safety state.
@@ -192,6 +193,9 @@ static void _apply_activation(g_conv_t *self) {
         page.af_call(&page, i);
     }
 }
+
+// -----------------------------------------------------------------------------
+// SECTION: public API
 
 /**
  * @brief Validate the layer and resolve its activation callback.
