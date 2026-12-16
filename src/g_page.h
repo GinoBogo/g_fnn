@@ -76,8 +76,8 @@ typedef struct g_page_t {
     // backward propagation
     f_vector_t dy_dz; // dY/dZ[layer]
     f_vector_t de_dy; // dE/dY[layer]
-    float      lr;    // learning rate
-    float      mse;   // mean squared error
+    float      lr;    // learning rate (adjusted per layer by Step_Adjust)
+    float      mse;   // mean squared gradient de_dy (lr heuristic, not loss)
 
     // activation function
     g_act_func_type_t af_type;

@@ -35,6 +35,10 @@ static bool Create(struct g_network_t *self, g_pages_t *pages) {
 
         const int L = rvalue ? pages->len : 0;
 
+        if (rvalue && self->_is_safe) {
+            self->Destroy(self); // re-Create: release the previous configuration
+        }
+
         if (rvalue) {
             self->layers.ptr = calloc(L, sizeof(g_layer_t));
             self->layers.len = L;
@@ -43,11 +47,16 @@ static bool Create(struct g_network_t *self, g_pages_t *pages) {
         }
 
         if (rvalue) {
+            // Link every layer first, so Destroy is safe on any failure below
+            for (int k = 0; k < L; ++k) {
+                g_layer_link(&self->layers.ptr[k]);
+            }
+        }
+
+        if (rvalue) {
             for (int k = 0; k < L; ++k) {
                 g_layer_t *layer = &self->layers.ptr[k];
                 g_page_t  *page  = &pages->ptr[k];
-
-                g_layer_link(layer);
 
                 rvalue = layer->Create(layer, page, k);
 
@@ -88,7 +97,7 @@ static void Destroy(struct g_network_t *self) {
             for (int k = 0; k < L; ++k) {
                 g_layer_t *layer = &self->layers.ptr[k];
 
-                if (layer != NULL) {
+                if (layer->Destroy != NULL) {
                     layer->Destroy(layer);
                 }
             }
@@ -100,9 +109,9 @@ static void Destroy(struct g_network_t *self) {
     }
 }
 
-static void Init_Weights(struct g_network_t *self, float bias) {
+static void Init_Weights_Seeded(struct g_network_t *self, float bias, uint32_t seed) {
     if ((self != NULL) && self->_is_safe) {
-        g_random_seed(time(NULL));
+        g_random_seed(seed);
 
         const int L = self->layers.len;
 
@@ -112,6 +121,12 @@ static void Init_Weights(struct g_network_t *self, float bias) {
             layer->Init_Weights(layer, bias);
         }
     }
+}
+
+static void Init_Weights(struct g_network_t *self, float bias) {
+    // Legacy behavior: seed from wall-clock time. Prefer the seeded variant
+    // for reproducibility (same-second calls here yield identical weights).
+    Init_Weights_Seeded(self, bias, (uint32_t)time(NULL));
 }
 
 static void Step_Forward(struct g_network_t *self) {
@@ -147,6 +162,9 @@ static void Step_Errors(struct g_network_t *self, f_vector_t *actual_outputs) {
                 for (int j = 0; j < P; ++j) {
                     dE_dy_L[j] = 2.0f * (Y_L[j] - actual_outputs->ptr[j]);
                 }
+
+                // Seed counts as the last layer's Step_Errors (it has no next)
+                layer_L->_err_done = true;
 
                 for (int k = L - 2; k >= 0; --k) {
                     g_layer_t *layer_k0 = &self->layers.ptr[k + 0];
@@ -194,9 +212,36 @@ bool g_network_pages_check(g_pages_t *pages) {
     if (rvalue) {
         const int L = pages->len;
 
+        // Consecutive pages must be chained: y[k] is x[k+1] (same buffer)
+        for (int k = 0; k < L - 1; ++k) {
+            rvalue = rvalue && (pages->ptr[k].y.ptr == pages->ptr[k + 1].x.ptr);
+            rvalue = rvalue && (pages->ptr[k].y.len == pages->ptr[k + 1].x.len);
+        }
+    }
+
+    if (rvalue) {
+        // No other buffer sharing between pages is allowed: field indices
+        // 0=x, 1=z, 2=y, 3=w. The single exception is y[k0] == x[k1] for
+        // consecutive pages (k1 == k0 + 1), checked above.
+        const int L = pages->len;
+
         for (int k0 = 0; k0 < L - 1; ++k0) {
             for (int k1 = k0 + 1; k1 < L; ++k1) {
-                rvalue = rvalue && (&pages->ptr[k0] != &pages->ptr[k1]);
+                g_page_t *a = &pages->ptr[k0];
+                g_page_t *b = &pages->ptr[k1];
+
+                float *buf0[4] = {a->x.ptr, a->z.ptr, a->y.ptr, a->w.ptr};
+                float *buf1[4] = {b->x.ptr, b->z.ptr, b->y.ptr, b->w.ptr};
+
+                for (int f = 0; f < 4; ++f) {
+                    for (int g = 0; g < 4; ++g) {
+                        const bool intended = (f == 2) && (g == 0) && (k1 == k0 + 1);
+
+                        if (!intended) {
+                            rvalue = rvalue && (buf0[f] != buf1[g]);
+                        }
+                    }
+                }
             }
         }
     }
@@ -210,13 +255,14 @@ void g_network_link(g_network_t *self) {
         __unsafe_reset(self);
 
         // functions
-        self->Create        = Create;
-        self->Destroy       = Destroy;
-        self->Init_Weights  = Init_Weights;
-        self->Step_Forward  = Step_Forward;
-        self->Step_Errors   = Step_Errors;
-        self->Step_Adjust   = Step_Adjust;
-        self->Step_Backward = Step_Backward;
+        self->Create              = Create;
+        self->Destroy             = Destroy;
+        self->Init_Weights        = Init_Weights;
+        self->Init_Weights_Seeded = Init_Weights_Seeded;
+        self->Step_Forward        = Step_Forward;
+        self->Step_Errors         = Step_Errors;
+        self->Step_Adjust         = Step_Adjust;
+        self->Step_Backward       = Step_Backward;
     }
 }
 

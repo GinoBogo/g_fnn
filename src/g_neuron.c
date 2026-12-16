@@ -103,14 +103,21 @@ static void __af_softplus(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
-    const float u = expf(*Z);
-    const float v = 1.0f + u;
-
-    *Y = logf(v);
-
     float *dY_dZ = &page->dy_dz.ptr[n_id];
 
-    *dY_dZ = u / v;
+    // Numerically stable form: expf() is only evaluated on non-positive
+    // arguments, so large |Z| cannot overflow to inf/NaN.
+    if (*Z >= 0.0f) {
+        const float e = expf(-(*Z));
+
+        *Y     = (*Z) + log1pf(e);
+        *dY_dZ = 1.0f / (1.0f + e);
+    } else {
+        const float e = expf(*Z);
+
+        *Y     = log1pf(e);
+        *dY_dZ = e / (1.0f + e);
+    }
 }
 
 static void __af_sigmoid(g_page_t *page, int n_id) {
@@ -135,6 +142,8 @@ static void __af_softmax(g_page_t *page, int n_id) {
 
     float *dY_dZ = &page->dy_dz.ptr[n_id];
 
+    // NOTE: diagonal term only. The exact softmax Jacobian-vector product
+    // is applied in g_layer Step_Errors/Step_Backward, which bypass this.
     *dY_dZ = (*Y) * (1.0f - (*Y));
 }
 
@@ -148,69 +157,113 @@ static void __unsafe_reset(g_neuron_t *self) {
     self->_is_safe = false;
 }
 
+static g_act_func_call_t __af_resolve(g_page_t *page) {
+    g_act_func_call_t rvalue = NULL;
+
+    if (page != NULL) {
+        switch (page->af_type) {
+            case LINEAR: {
+                rvalue = __af_linear;
+            } break;
+
+            case TANH: {
+                rvalue = __af_tanh;
+            } break;
+
+            case RELU: {
+                rvalue = __af_relu;
+            } break;
+
+            case LEAKY_RELU: {
+                rvalue = __af_leaky_relu;
+            } break;
+
+            case PRELU: {
+                rvalue = __af_prelu;
+            } break;
+
+            case SWISH: {
+                rvalue = __af_swish;
+            } break;
+
+            case ELU: {
+                rvalue = __af_elu;
+            } break;
+
+            case SOFTPLUS: {
+                rvalue = __af_softplus;
+            } break;
+
+            case SIGMOID: {
+                rvalue = __af_sigmoid;
+            } break;
+
+            case SOFTMAX: {
+                rvalue = __af_softmax;
+            } break;
+
+            default: { // UNKNOWN or out of range: no silent fallback
+                rvalue = NULL;
+            } break;
+        }
+    }
+
+    return rvalue;
+}
+
+static bool __af_args_check(g_page_t *page) {
+    bool rvalue = page != NULL;
+
+    if (rvalue) {
+        switch (page->af_type) {
+            case LEAKY_RELU:
+            case ELU: {
+                rvalue = (page->af_args.ptr != NULL) && (page->af_args.len >= 1);
+            } break;
+
+            case PRELU: {
+                rvalue = (page->af_args.ptr != NULL) && (page->af_args.len == page->y.len);
+            } break;
+
+            case SOFTMAX: {
+                // [0] and [1] are layer-owned scratch (sum_exp, Z_max)
+                rvalue = (page->af_args.ptr != NULL) && (page->af_args.len >= 2);
+            } break;
+
+            default: {
+                rvalue = true;
+            } break;
+        }
+    }
+
+    return rvalue;
+}
+
 static bool Create(struct g_neuron_t *self, g_page_t *page, int n_id) {
     bool rvalue = false;
 
     if (self != NULL) {
         rvalue = g_neuron_page_check(page, n_id);
 
-        const bool first_time = rvalue && (page->af_call == NULL);
+        // Resolve and validate BEFORE mutating the shared page, so a failed
+        // Create never leaves a stale page->af_call behind.
+        g_act_func_call_t expected = NULL;
 
-        if (first_time) {
-            switch (page->af_type) {
-                case LINEAR: {
-                    page->af_call = __af_linear;
-                } break;
+        if (rvalue) {
+            expected = __af_resolve(page);
+            rvalue   = expected != NULL;
+        }
 
-                case TANH: {
-                    page->af_call = __af_tanh;
-                } break;
+        if (rvalue) {
+            rvalue = __af_args_check(page);
+        }
 
-                case RELU: {
-                    page->af_call = __af_relu;
-                } break;
+        if (rvalue && (page->af_call != NULL)) {
+            rvalue = page->af_call == expected; // af_type changed after first Create?
+        }
 
-                case LEAKY_RELU: {
-                    page->af_call = __af_leaky_relu;
-
-                    rvalue = rvalue && (page->af_args.ptr != NULL);
-                    rvalue = rvalue && (page->af_args.len > 0);
-                } break;
-
-                case PRELU: {
-                    page->af_call = __af_prelu;
-
-                    rvalue = rvalue && (page->af_args.ptr != NULL);
-                    rvalue = rvalue && (page->af_args.len == page->y.len);
-                } break;
-
-                case SWISH: {
-                    page->af_call = __af_swish;
-                } break;
-
-                case ELU: {
-                    page->af_call = __af_elu;
-
-                    rvalue = rvalue && (page->af_args.ptr != NULL);
-                    rvalue = rvalue && (page->af_args.len > 0);
-                } break;
-
-                case SOFTPLUS: {
-                    page->af_call = __af_softplus;
-                } break;
-
-                case SIGMOID: {
-                    page->af_call = __af_sigmoid;
-                } break;
-
-                case SOFTMAX: {
-                    page->af_call = __af_softmax;
-                } break;
-
-                default: { // fallback
-                    page->af_call = __af_linear;
-                } break;
-            }
+        if (rvalue && (page->af_call == NULL)) {
+            page->af_call = expected;
         }
 
         self->_is_safe = rvalue;
@@ -242,6 +295,10 @@ static void Step_Forward_Z(struct g_neuron_t *self) {
         float *Wj = f_matrix_row(&page->w, j);
         float *Z  = page->z.ptr;
 
+        if ((Wj == NULL) || (Xj == NULL) || (Z == NULL)) {
+            return; // page mutated after Create: skip this neuron safely
+        }
+
         Z[j] = Wj[N]; // bias of j-th neuron
 
         for (int i = 0; i < N; ++i) {
@@ -255,7 +312,9 @@ static void Step_Forward_Y(struct g_neuron_t *self) {
         g_page_t *page = self->page;
         const int j    = self->n_id; // j-th neuron
 
-        page->af_call(page, j);
+        if (page->af_call != NULL) {
+            page->af_call(page, j);
+        }
     }
 }
 
@@ -276,9 +335,16 @@ bool g_neuron_page_check(g_page_t *page, int n_id) {
     bool rvalue = page != NULL;
 
     if (rvalue) {
-        // prevent out-of-bounds access to Z (and then W and Y)
+        // prevent out-of-bounds access to Z (and then W, Y and dY_dZ)
         rvalue = rvalue && (n_id >= 0);
         rvalue = rvalue && (page->z.len > n_id);
+        rvalue = rvalue && (page->y.len > n_id);
+        rvalue = rvalue && (page->dy_dz.len > n_id);
+        rvalue = rvalue && (page->x.ptr != NULL);
+        rvalue = rvalue && (page->w.ptr != NULL);
+        rvalue = rvalue && (page->z.ptr != NULL);
+        rvalue = rvalue && (page->y.ptr != NULL);
+        rvalue = rvalue && (page->dy_dz.ptr != NULL);
     }
 
     return rvalue;

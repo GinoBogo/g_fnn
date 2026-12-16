@@ -12,19 +12,44 @@
 //
 // Source: https://prng.di.unimi.it/
 
-static uint32_t _state[8] = {
-    0xBAD5EED1, 0x062081DE, 0xEAD3D6C8, 0x7F4A7C15, 0x3D627E37, 0xA5A5A5A5, 0x12345678, 0x87654321};
+static uint32_t _state[8] = {0xBAD5EED1, //
+                             0x062081DE, //
+                             0xEAD3D6C8, //
+                             0x7F4A7C15, //
+                             0x3D627E37, //
+                             0xA5A5A5A5, //
+                             0x12345678, //
+                             0x87654321};
 
 static inline uint32_t _rotate_left(uint32_t x, int k) {
     return (x << k) | (x >> (32 - k));
 }
 
+// splitmix32: expands a single seed into well-distributed 32-bit words.
+// Unlike a bare xorshift, seed == 0 does not degenerate to zero.
+static uint32_t _splitmix32(uint32_t *state) {
+    uint32_t z = (*state += 0x9E3779B9u);
+
+    z = (z ^ (z >> 16)) * 0x21F0AAADu;
+    z = (z ^ (z >> 15)) * 0x735A2D97u;
+
+    return z ^ (z >> 15);
+}
+
 void g_random_seed(uint32_t seed) {
+    uint32_t s        = seed;
+    int      all_zero = 1;
+
     for (int i = 0; i < 8; i++) {
-        seed ^= seed >> 13;
-        seed ^= seed << 17;
-        seed ^= seed >> 5;
-        _state[i] = seed * (0x2545F491 + 1) + i;
+        _state[i] = _splitmix32(&s);
+
+        if (_state[i] != 0u) {
+            all_zero = 0;
+        }
+    }
+
+    if (all_zero) {
+        _state[0] = 0x9E3779B9u; // xoshiro state must not be all zero
     }
 
     // Discard the first few values to improve randomness
@@ -56,7 +81,9 @@ float g_random_range(float min, float max) {
     if (min >= max)
         return min;
 
-    float random = (float)g_random_next() / (float)0xFFFFFFFF;
+    // Top 24 bits map exactly onto float's mantissa: result is in [min, max).
+    const float random = (float)(g_random_next() >> 8) * (1.0f / 16777216.0f);
+
     return min + (random * (max - min));
 }
 

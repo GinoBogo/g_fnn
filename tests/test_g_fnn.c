@@ -1,0 +1,805 @@
+// -----------------------------------------------------------------------------
+// @file test_g_fnn.c
+//
+// Regression tests for the src/ fixes (see .opencode/plans/2026-12-16_01_*).
+//
+// Build & run:
+//   clang -std=c11 -Wall -Wextra -fsanitize=address,undefined -I src \
+//       src/*.c tests/test_g_fnn.c -lm -o /tmp/opencode/test_g_fnn
+//   /tmp/opencode/test_g_fnn
+// -----------------------------------------------------------------------------
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "g_network.h"
+#include "g_random.h"
+
+// -----------------------------------------------------------------------------
+
+static int g_checks   = 0;
+static int g_failures = 0;
+
+#define CHECK(cond, msg)                                          \
+    do {                                                          \
+        g_checks++;                                               \
+        if (!(cond)) {                                            \
+            g_failures++;                                         \
+            printf("FAIL [%s:%d] %s\n", __FILE__, __LINE__, msg); \
+        }                                                         \
+    } while (0)
+
+// -----------------------------------------------------------------------------
+
+typedef struct Storage {
+    float *x, *w, *z, *y, *dydz, *dedy, *af;
+} Storage;
+
+typedef struct Fixture {
+    g_page_t *pages;
+    Storage  *st;
+    int       L;
+    g_pages_t wrap;
+} Fixture;
+
+static float *alloc_f(int n) {
+    return calloc(n > 0 ? n : 1, sizeof(float));
+}
+
+static void storage_alloc(Storage *s, int fan_in, int fan_out, int af_len) {
+    s->x    = alloc_f(fan_in);
+    s->w    = alloc_f(fan_out * (fan_in + 1));
+    s->z    = alloc_f(fan_out);
+    s->y    = alloc_f(fan_out);
+    s->dydz = alloc_f(fan_out);
+    s->dedy = alloc_f(fan_out);
+    s->af   = (af_len > 0) ? alloc_f(af_len) : NULL;
+}
+
+static void storage_free(Storage *s) {
+    free(s->x);
+    free(s->w);
+    free(s->z);
+    free(s->y);
+    free(s->dydz);
+    free(s->dedy);
+    free(s->af);
+}
+
+static void page_fill(g_page_t *p, Storage *s, int id, int fan_in, int fan_out, g_act_func_type_t af, int af_len, float lr) {
+    g_page_reset(p);
+    p->l_id = id;
+
+    p->x.ptr = s->x;
+    p->x.len = fan_in;
+
+    p->w.ptr = s->w;
+    p->w.row = fan_out;
+    p->w.col = fan_in + 1;
+
+    p->z.ptr = s->z;
+    p->z.len = fan_out;
+
+    p->y.ptr = s->y;
+    p->y.len = fan_out;
+
+    p->dy_dz.ptr = s->dydz;
+    p->dy_dz.len = fan_out;
+
+    p->de_dy.ptr = s->dedy;
+    p->de_dy.len = fan_out;
+
+    p->lr          = lr;
+    p->mse         = 0.0f;
+    p->af_type     = af;
+    p->af_call     = NULL;
+    p->af_args.ptr = s->af;
+    p->af_args.len = af_len;
+}
+
+// dims has L+1 entries; acts/af_lens have L entries (af_lens may be NULL -> 1)
+static int fixture_build(Fixture *f, const int *dims, int L, const g_act_func_type_t *acts, const int *af_lens, float lr) {
+    f->L     = L;
+    f->pages = calloc(L, sizeof(g_page_t));
+    f->st    = calloc(L, sizeof(Storage));
+
+    if ((f->pages == NULL) || (f->st == NULL)) {
+        return 0;
+    }
+
+    for (int k = 0; k < L; ++k) {
+        const int fan_in  = dims[k];
+        const int fan_out = dims[k + 1];
+        const int af_len  = af_lens ? af_lens[k] : 1;
+
+        storage_alloc(&f->st[k], fan_in, fan_out, af_len);
+        page_fill(&f->pages[k], &f->st[k], k, fan_in, fan_out, acts[k], af_len, lr);
+
+        // activation-arg defaults
+        if (f->st[k].af != NULL) {
+            if (acts[k] == ELU) {
+                f->st[k].af[0] = 1.0f;
+            } else if (acts[k] == LEAKY_RELU) {
+                f->st[k].af[0] = 0.1f;
+            } else if (acts[k] == PRELU) {
+                for (int j = 0; j < fan_out; ++j) {
+                    f->st[k].af[j] = 0.1f;
+                }
+            }
+        }
+
+        if (k > 0) {
+            free(f->st[k].x);
+            f->st[k].x        = NULL;
+            f->pages[k].x.ptr = f->pages[k - 1].y.ptr; // chain y[k-1] -> x[k]
+            f->pages[k].x.len = f->pages[k - 1].y.len;
+        }
+    }
+
+    f->wrap.ptr = f->pages;
+    f->wrap.len = L;
+
+    return 1;
+}
+
+static void fixture_free(Fixture *f) {
+    if (f->st != NULL) {
+        for (int k = 0; k < f->L; ++k) {
+            storage_free(&f->st[k]);
+        }
+    }
+    free(f->st);
+    free(f->pages);
+    f->st    = NULL;
+    f->pages = NULL;
+}
+
+static float net_error(Fixture *f, const float *target) {
+    g_page_t *last = &f->pages[f->L - 1];
+    float     e    = 0.0f;
+
+    for (int j = 0; j < last->y.len; ++j) {
+        const float d = last->y.ptr[j] - target[j];
+        e += d * d;
+    }
+
+    return e;
+}
+
+// Numerical gradient check of one full training step.
+// Returns number of mismatched weights.
+static int grad_check(const char              *label,
+                      const int               *dims,
+                      int                      L,
+                      const g_act_func_type_t *acts,
+                      const int               *af_lens,
+                      const float             *inputs,
+                      const float             *target) {
+    Fixture     f;
+    g_network_t net;
+    int         mismatches = 0;
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL grad_check(%s): fixture build\n", label);
+        return 1;
+    }
+
+    g_network_link(&net);
+
+    if (!net.Create(&net, &f.wrap)) {
+        printf("FAIL grad_check(%s): network Create\n", label);
+        fixture_free(&f);
+        return 1;
+    }
+
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+
+    memcpy(f.pages[0].x.ptr, inputs, sizeof(float) * (size_t)dims[0]);
+
+    // snapshot weights (+ af_args, for PReLU beta restore)
+    float **snap_w   = calloc(L, sizeof(float *));
+    float **snap_af  = calloc(L, sizeof(float *));
+    float **analytic = calloc(L, sizeof(float *));
+    int    *nw       = calloc(L, sizeof(int));
+    float  *lr_used  = calloc(L, sizeof(float));
+
+    for (int k = 0; k < L; ++k) {
+        const int n = f.pages[k].w.row * f.pages[k].w.col;
+        nw[k]       = n;
+        snap_w[k]   = alloc_f(n);
+        analytic[k] = alloc_f(n);
+        memcpy(snap_w[k], f.st[k].w, sizeof(float) * (size_t)n);
+
+        if ((f.pages[k].af_args.ptr != NULL) && (f.pages[k].af_args.len > 0)) {
+            snap_af[k] = alloc_f(f.pages[k].af_args.len);
+            memcpy(snap_af[k], f.st[k].af, sizeof(float) * (size_t)f.pages[k].af_args.len);
+        }
+    }
+
+    // analytic step
+    f_vector_t tgt;
+    tgt.ptr = (float *)target;
+    tgt.len = dims[L];
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+
+    for (int k = 0; k < L; ++k) {
+        lr_used[k] = f.pages[k].lr;
+    }
+
+    net.Step_Backward(&net);
+
+    for (int k = 0; k < L; ++k) {
+        for (int i = 0; i < nw[k]; ++i) {
+            analytic[k][i] = (snap_w[k][i] - f.st[k].w[i]) / lr_used[k];
+        }
+    }
+
+    // restore pre-step weights and af_args
+    for (int k = 0; k < L; ++k) {
+        memcpy(f.st[k].w, snap_w[k], sizeof(float) * (size_t)nw[k]);
+
+        if (snap_af[k] != NULL) {
+            memcpy(f.st[k].af, snap_af[k], sizeof(float) * (size_t)f.pages[k].af_args.len);
+        }
+    }
+
+    // finite differences
+    const float eps = 1e-3f;
+
+    for (int k = 0; k < L; ++k) {
+        for (int i = 0; i < nw[k]; ++i) {
+            const float orig = f.st[k].w[i];
+
+            f.st[k].w[i] = orig + eps;
+            net.Step_Forward(&net);
+            const float ep = net_error(&f, target);
+
+            f.st[k].w[i] = orig - eps;
+            net.Step_Forward(&net);
+            const float em = net_error(&f, target);
+
+            f.st[k].w[i] = orig;
+
+            const float fd  = (ep - em) / (2.0f * eps);
+            const float an  = analytic[k][i];
+            const float tol = 1e-2f + 1e-2f * fabsf(fd);
+
+            if (fabsf(an - fd) > tol) {
+                if (mismatches < 5) {
+                    printf("  grad mismatch %s layer %d w[%d]: analytic=%f fd=%f\n", label, k, i, an, fd);
+                }
+                mismatches++;
+            }
+        }
+    }
+
+    for (int k = 0; k < L; ++k) {
+        free(snap_w[k]);
+        free(snap_af[k]);
+        free(analytic[k]);
+    }
+    free(snap_w);
+    free(snap_af);
+    free(analytic);
+    free(nw);
+    free(lr_used);
+
+    net.Destroy(&net);
+    fixture_free(&f);
+
+    printf("%s grad_check(%s): %d mismatches\n", mismatches ? "FAIL" : "ok  ", label, mismatches);
+    g_checks++;
+    if (mismatches) {
+        g_failures++;
+    }
+
+    return mismatches;
+}
+
+// -----------------------------------------------------------------------------
+
+static void test_partial_layer_create(void) {
+    Storage   s;
+    g_page_t  page;
+    g_layer_t layer;
+    float    *afbuf = NULL;
+
+    storage_alloc(&s, 2, 2, 0); // LEAKY_RELU with NULL af_args: neuron Create must fail
+    page_fill(&page, &s, 0, 2, 2, LEAKY_RELU, 0, 0.01f);
+
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "partial layer: invalid af_args rejected");
+    CHECK(page.af_call == NULL, "partial layer: af_call not left stale after failure");
+
+    // retry after fixing af_args must succeed (previously bypassed/poisoned)
+    afbuf            = alloc_f(1);
+    afbuf[0]         = 0.1f;
+    page.af_args.ptr = afbuf;
+    page.af_args.len = 1;
+
+    CHECK(layer.Create(&layer, &page, 0) == true, "partial layer: retry after fix succeeds");
+    layer.Destroy(&layer);
+
+    free(afbuf);
+    storage_free(&s);
+}
+
+static void test_partial_network_create(void) {
+    const int               dims[] = {2, 3, 2};
+    const g_act_func_type_t acts[] = {TANH, LEAKY_RELU};
+    Fixture                 f;
+    g_network_t             net;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "partial net: fixture");
+
+    f.pages[1].af_args.ptr = NULL; // break layer 1 only
+    f.pages[1].af_args.len = 0;
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap) == false, "partial net: invalid 2nd layer rejected");
+
+    f.pages[1].af_args.ptr = f.st[1].af;
+    f.pages[1].af_args.len = 1;
+
+    CHECK(net.Create(&net, &f.wrap) == true, "partial net: retry after fix succeeds");
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_softmax_args_validation(void) {
+    Storage   s;
+    g_page_t  page;
+    g_layer_t layer;
+
+    // len 1 < 2
+    storage_alloc(&s, 2, 3, 1);
+    page_fill(&page, &s, 0, 2, 3, SOFTMAX, 1, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "softmax: short af_args rejected");
+    CHECK(page.af_call == NULL, "softmax: af_call not set on failure");
+    storage_free(&s);
+
+    // NULL
+    storage_alloc(&s, 2, 3, 0);
+    page_fill(&page, &s, 0, 2, 3, SOFTMAX, 0, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "softmax: NULL af_args rejected");
+    storage_free(&s);
+
+    // aliased with z
+    storage_alloc(&s, 2, 3, 2);
+    page_fill(&page, &s, 0, 2, 3, SOFTMAX, 2, 0.01f);
+    page.af_args.ptr = s.z;
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "softmax: af_args aliasing z rejected");
+    storage_free(&s);
+
+    // valid
+    storage_alloc(&s, 2, 3, 2);
+    page_fill(&page, &s, 0, 2, 3, SOFTMAX, 2, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == true, "softmax: len-2 af_args accepted");
+    layer.Destroy(&layer);
+    storage_free(&s);
+}
+
+static void test_page_validation(void) {
+    Storage   s;
+    g_page_t  page;
+    g_layer_t layer;
+
+    // UNKNOWN activation
+    storage_alloc(&s, 2, 2, 1);
+    page_fill(&page, &s, 0, 2, 2, UNKNOWN, 1, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "validation: UNKNOWN af_type rejected");
+    storage_free(&s);
+
+    // negative lr
+    storage_alloc(&s, 2, 2, 1);
+    page_fill(&page, &s, 0, 2, 2, TANH, 1, -0.1f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "validation: negative lr rejected");
+    storage_free(&s);
+
+    // zero neurons
+    storage_alloc(&s, 2, 0, 1);
+    memset(&page, 0, sizeof(page));
+    page_fill(&page, &s, 0, 2, 0, TANH, 1, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "validation: zero-row page rejected");
+    storage_free(&s);
+}
+
+static void test_neuron_standalone_check(void) {
+    Storage    s;
+    g_page_t   page;
+    g_neuron_t neuron;
+
+    storage_alloc(&s, 1, 2, 1);
+    page_fill(&page, &s, 0, 1, 2, TANH, 1, 0.01f);
+    page.y.len = 1; // y shorter than z: neuron 1 must be rejected
+
+    g_neuron_link(&neuron);
+    CHECK(neuron.Create(&neuron, &page, 1) == false, "neuron: short y rejected");
+    CHECK(neuron.Create(&neuron, &page, 0) == true, "neuron: valid index accepted");
+    neuron.Destroy(&neuron);
+    storage_free(&s);
+}
+
+static void test_softplus_extremes(void) {
+    Storage    s;
+    g_page_t   page;
+    g_neuron_t neuron;
+
+    storage_alloc(&s, 1, 1, 1);
+    page_fill(&page, &s, 0, 1, 1, SOFTPLUS, 1, 0.01f);
+
+    g_neuron_link(&neuron);
+    CHECK(neuron.Create(&neuron, &page, 0) == true, "softplus: create");
+
+    page.z.ptr[0] = 1000.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(isfinite(page.y.ptr[0]) && fabsf(page.y.ptr[0] - 1000.0f) < 1e-3f, "softplus: z=+1000 finite");
+    CHECK(page.dy_dz.ptr[0] > 0.999f && page.dy_dz.ptr[0] <= 1.0f, "softplus: z=+1000 deriv ~1");
+
+    page.z.ptr[0] = -1000.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(isfinite(page.y.ptr[0]) && fabsf(page.y.ptr[0]) < 1e-6f, "softplus: z=-1000 finite");
+    CHECK(page.dy_dz.ptr[0] >= 0.0f && page.dy_dz.ptr[0] < 1e-6f, "softplus: z=-1000 deriv ~0");
+
+    page.z.ptr[0] = 0.0f;
+    neuron.Step_Forward_Y(&neuron);
+    CHECK(fabsf(page.y.ptr[0] - 0.693147f) < 1e-5f, "softplus: z=0 is log(2)");
+    CHECK(fabsf(page.dy_dz.ptr[0] - 0.5f) < 1e-6f, "softplus: z=0 deriv 0.5");
+
+    neuron.Destroy(&neuron);
+    storage_free(&s);
+}
+
+static void test_init_rows_differ(void) {
+    const g_act_func_type_t acts[2] = {SOFTPLUS, LINEAR};
+
+    for (int a = 0; a < 2; ++a) {
+        Storage   s;
+        g_page_t  page;
+        g_layer_t layer;
+        int       differ = 0;
+
+        storage_alloc(&s, 3, 4, 1);
+        page_fill(&page, &s, 0, 3, 4, acts[a], 1, 0.01f);
+
+        g_layer_link(&layer);
+        CHECK(layer.Create(&layer, &page, 0) == true, "init: layer create");
+
+        g_random_seed(7u);
+        layer.Init_Weights(&layer, 0.0f);
+
+        float *r0 = f_matrix_row(&page.w, 0);
+        float *r1 = f_matrix_row(&page.w, 1);
+
+        for (int i = 0; i < 3; ++i) {
+            if (r0[i] != r1[i]) {
+                differ = 1;
+            }
+        }
+
+        CHECK(differ, (a == 0) ? "init: SOFTPLUS rows differ (no all-ones)" : "init: LINEAR rows differ (no all-ones)");
+
+        layer.Destroy(&layer);
+        storage_free(&s);
+    }
+}
+
+static void test_step_order(void) {
+    const int               dims[]   = {2, 3, 2};
+    const g_act_func_type_t acts[]   = {TANH, SIGMOID};
+    const float             inputs[] = {0.5f, -0.25f};
+    const float             target[] = {0.8f, 0.1f};
+    Fixture                 f;
+    g_network_t             net;
+    float                   before[64];
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "order: fixture");
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap) == true, "order: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 11u);
+    memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
+    memcpy(before, f.st[0].w, sizeof(float) * 9); // 3 rows x (2 inputs + bias)
+
+    f_vector_t tgt;
+    tgt.ptr = (float *)target;
+    tgt.len = 2;
+
+    net.Step_Forward(&net);
+    net.Step_Backward(&net); // no Errors/Adjust yet
+    CHECK(memcmp(before, f.st[0].w, sizeof(float) * 9) == 0, "order: Backward before Errors is a no-op");
+
+    net.Step_Errors(&net, &tgt);
+    net.Step_Backward(&net); // no Adjust yet
+    CHECK(memcmp(before, f.st[0].w, sizeof(float) * 9) == 0, "order: Backward before Adjust is a no-op");
+
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+    CHECK(memcmp(before, f.st[0].w, sizeof(float) * 9) != 0, "order: full cycle updates weights");
+
+    // repeated forward (inference-style) must still work
+    net.Step_Forward(&net);
+    net.Step_Forward(&net);
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_recreate_network(void) {
+    const int               dimsA[] = {2, 3, 2};
+    const g_act_func_type_t actsA[] = {TANH, SIGMOID};
+    const int               dimsB[] = {2, 4, 3};
+    const g_act_func_type_t actsB[] = {RELU, TANH};
+    Fixture                 fa, fb;
+    g_network_t             net;
+
+    CHECK(fixture_build(&fa, dimsA, 2, actsA, NULL, 0.01f) == 1, "recreate: fixture A");
+    CHECK(fixture_build(&fb, dimsB, 2, actsB, NULL, 0.01f) == 1, "recreate: fixture B");
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &fa.wrap) == true, "recreate: first Create");
+    CHECK(net.Create(&net, &fb.wrap) == true, "recreate: second Create without Destroy");
+
+    fb.pages[0].x.ptr[0] = 0.5f;
+    net.Step_Forward(&net); // must run against config B
+
+    net.Destroy(&net);
+    fixture_free(&fa);
+    fixture_free(&fb);
+}
+
+static void test_pages_check_alias(void) {
+    const int               dims[] = {2, 3, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    Fixture                 f;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "pages_check: fixture");
+    CHECK(g_network_pages_check(&f.wrap) == true, "pages_check: valid chain accepted");
+
+    f.pages[1].z.ptr = f.pages[0].z.ptr; // non-consecutive-style buffer sharing
+    CHECK(g_network_pages_check(&f.wrap) == false, "pages_check: shared z buffer rejected");
+
+    fixture_free(&f);
+}
+
+static void test_matrix_corruption_guard(void) {
+    const int               dims[] = {2, 3, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    Fixture                 f;
+    g_network_t             net;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "corrupt: fixture");
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap) == true, "corrupt: create");
+
+    f.pages[0].w.row = 0;   // simulate post-Create mutation
+    net.Step_Forward(&net); // must not crash (ASan verifies)
+
+    net.Destroy(&net);
+    fixture_free(&f);
+    CHECK(1, "corrupt: survived mutated page (see ASan)");
+}
+
+static void test_rng(void) {
+    uint32_t a[8], b[8];
+
+    g_random_seed(42u);
+    for (int i = 0; i < 8; ++i) {
+        a[i] = g_random_next();
+    }
+    g_random_seed(42u);
+    for (int i = 0; i < 8; ++i) {
+        b[i] = g_random_next();
+    }
+    CHECK(memcmp(a, b, sizeof(a)) == 0, "rng: same seed reproduces stream");
+
+    g_random_seed(0u);
+    for (int i = 0; i < 8; ++i) {
+        a[i] = g_random_next();
+    }
+    g_random_seed(1u);
+    for (int i = 0; i < 8; ++i) {
+        b[i] = g_random_next();
+    }
+    CHECK(memcmp(a, b, sizeof(a)) != 0, "rng: seed 0 differs from seed 1");
+
+    // seed 0 stream must not be degenerate
+    g_random_seed(0u);
+    uint32_t first = g_random_next();
+    int      same  = 0;
+    for (int i = 0; i < 1000; ++i) {
+        if (g_random_next() == first) {
+            same++;
+        }
+    }
+    CHECK(same < 100, "rng: seed 0 stream is not degenerate");
+
+    // range bounds + mean
+    g_random_seed(123u);
+    double    sum = 0.0;
+    int       inb = 1;
+    const int N   = 100000;
+    for (int i = 0; i < N; ++i) {
+        const float v = g_random_range(2.0f, 3.0f);
+        if (!((v >= 2.0f) && (v <= 3.0f))) {
+            inb = 0;
+        }
+        sum += v;
+    }
+    CHECK(inb, "rng: range values within [min,max]");
+    CHECK(fabs(sum / N - 2.5) < 0.01, "rng: range mean near midpoint");
+}
+
+static void test_seeded_init_reproducibility(void) {
+    const int               dims[] = {3, 4, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    Fixture                 fa, fb;
+    g_network_t             na, nb;
+
+    CHECK(fixture_build(&fa, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture A");
+    CHECK(fixture_build(&fb, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture B");
+
+    g_network_link(&na);
+    g_network_link(&nb);
+    CHECK(na.Create(&na, &fa.wrap) == true, "seeded: create A");
+    CHECK(nb.Create(&nb, &fb.wrap) == true, "seeded: create B");
+
+    na.Init_Weights_Seeded(&na, 0.25f, 123u);
+    nb.Init_Weights_Seeded(&nb, 0.25f, 123u);
+
+    int equal = 1;
+    for (int k = 0; k < 2; ++k) {
+        const int n = fa.pages[k].w.row * fa.pages[k].w.col;
+        if (memcmp(fa.st[k].w, fb.st[k].w, sizeof(float) * (size_t)n) != 0) {
+            equal = 0;
+        }
+    }
+    CHECK(equal, "seeded: same seed gives identical weights");
+
+    nb.Init_Weights_Seeded(&nb, 0.25f, 124u);
+    int differ = 0;
+    for (int k = 0; k < 2; ++k) {
+        const int n = fa.pages[k].w.row * fa.pages[k].w.col;
+        if (memcmp(fa.st[k].w, fb.st[k].w, sizeof(float) * (size_t)n) != 0) {
+            differ = 1;
+        }
+    }
+    CHECK(differ, "seeded: different seed gives different weights");
+
+    // legacy time-seeded path still runs
+    na.Init_Weights(&na, 0.0f);
+
+    na.Destroy(&na);
+    nb.Destroy(&nb);
+    fixture_free(&fa);
+    fixture_free(&fb);
+}
+
+static void test_prelu_beta_learning(void) {
+    const int               dims[]    = {2, 2, 1};
+    const g_act_func_type_t acts[]    = {PRELU, SIGMOID};
+    const int               af_lens[] = {2, 1};
+    Fixture                 f;
+    g_network_t             net;
+    const float             target[] = {0.2f};
+
+    CHECK(fixture_build(&f, dims, 2, acts, af_lens, 0.01f) == 1, "prelu: fixture");
+
+    f.st[0].af[0] = 0.5f;
+    f.st[0].af[1] = 0.5f;
+
+    // page0 weights: all zero except biases -> z = [-1, +2]
+    f.st[0].w[0 * 3 + 2] = -1.0f;
+    f.st[0].w[1 * 3 + 2] = 2.0f;
+    // page1 weights: [1, 1 | 0]
+    f.st[1].w[0] = 1.0f;
+    f.st[1].w[1] = 1.0f;
+    f.st[1].w[2] = 0.0f;
+
+    f.pages[0].x.ptr[0] = 1.0f;
+    f.pages[0].x.ptr[1] = -1.0f;
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap) == true, "prelu: create");
+
+    f_vector_t tgt;
+    tgt.ptr = (float *)target;
+    tgt.len = 1;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    CHECK(f.st[0].af[1] == 0.5f, "prelu: beta of positive-z neuron unchanged");
+    CHECK(f.st[0].af[0] != 0.5f, "prelu: beta of negative-z neuron learned");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_gradient_checks(void) {
+    {
+        const int               dims[] = {2, 3, 2};
+        const g_act_func_type_t acts[] = {TANH, SIGMOID};
+        const float             in[]   = {0.7f, -0.4f};
+        const float             tg[]   = {0.8f, 0.1f};
+        (void)grad_check("tanh->sigmoid", dims, 2, acts, NULL, in, tg);
+    }
+    {
+        const int               dims[] = {2, 3, 3};
+        const g_act_func_type_t acts[] = {TANH, SOFTMAX};
+        const int               afl[]  = {1, 2};
+        const float             in[]   = {0.7f, -0.4f};
+        const float             tg[]   = {0.2f, 0.5f, 0.3f};
+        (void)grad_check("tanh->softmax(out)", dims, 2, acts, afl, in, tg);
+    }
+    {
+        const int               dims[] = {2, 3, 2};
+        const g_act_func_type_t acts[] = {SOFTMAX, SIGMOID};
+        const int               afl[]  = {2, 1};
+        const float             in[]   = {0.7f, -0.4f};
+        const float             tg[]   = {0.8f, 0.1f};
+        (void)grad_check("softmax(hidden)->sigmoid", dims, 2, acts, afl, in, tg);
+    }
+
+    // every hidden activation -> sigmoid output
+    const g_act_func_type_t hidden_acts[] = {LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, SIGMOID, SOFTMAX};
+    const char             *names[] = {"LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "SIGMOID", "SOFTMAX"};
+
+    for (int a = 0; a < 10; ++a) {
+        const int               dims[] = {2, 4, 2};
+        const g_act_func_type_t acts[] = {hidden_acts[a], SIGMOID};
+        int                     afl[2] = {1, 1};
+
+        if (hidden_acts[a] == PRELU) {
+            afl[0] = 4;
+        } else if (hidden_acts[a] == SOFTMAX) {
+            afl[0] = 2;
+        }
+
+        const float in[] = {0.7f, -0.4f};
+        const float tg[] = {0.8f, 0.1f};
+
+        char label[64];
+        snprintf(label, sizeof(label), "%s(hidden)->sigmoid", names[a]);
+        (void)grad_check(label, dims, 2, acts, afl, in, tg);
+    }
+}
+
+// -----------------------------------------------------------------------------
+
+int main(void) {
+    test_partial_layer_create();
+    test_partial_network_create();
+    test_softmax_args_validation();
+    test_page_validation();
+    test_neuron_standalone_check();
+    test_softplus_extremes();
+    test_init_rows_differ();
+    test_step_order();
+    test_recreate_network();
+    test_pages_check_alias();
+    test_matrix_corruption_guard();
+    test_rng();
+    test_seeded_init_reproducibility();
+    test_prelu_beta_learning();
+    test_gradient_checks();
+
+    printf("\n%d checks, %d failures\n", g_checks, g_failures);
+
+    return g_failures ? 1 : 0;
+}

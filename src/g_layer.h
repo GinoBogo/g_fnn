@@ -9,9 +9,25 @@
 #ifndef G_LAYER_H
 #define G_LAYER_H
 
+#include <stdbool.h> // bool
+
 #include "g_neuron.h" // g_neuron_t
 
 // -----------------------------------------------------------------------------
+/*
+ * Contract:
+ * - Call g_layer_link() exactly once per object (or again after Destroy),
+ *   before Create/Destroy. Re-linking a live layer is unsupported.
+ * - Page buffers are caller-owned: they must outlive the layer/network and
+ *   must not be resized or re-aliased after Create (contents of x/y may
+ *   change per sample).
+ * - Training steps must run in order per sample:
+ *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
+ *   Out-of-order calls are no-ops (tracked by the _*_done flags below).
+ * - For SOFTMAX pages, page->af_args is layer-owned scratch:
+ *     af_args.ptr[0] = sum of exp(z - max), af_args.ptr[1] = max(z), len >= 2.
+ * - The bias of neuron j is the last column of its weight row: W[j][fan_in].
+ */
 
 typedef struct g_layer_t {
     // variables
@@ -30,6 +46,9 @@ typedef struct g_layer_t {
 
     // intrinsic
     bool _is_safe;
+    bool _fwd_done; // Step_Forward ran since last Backward
+    bool _err_done; // Step_Errors ran since last Forward
+    bool _adj_done; // Step_Adjust ran since last Errors
 } g_layer_t;
 
 typedef struct g_layers_t {
