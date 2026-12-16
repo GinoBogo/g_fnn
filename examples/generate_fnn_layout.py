@@ -8,6 +8,7 @@
 import argparse
 import datetime
 import os
+import subprocess
 
 HEADER_H = """
 // -----------------------------------------------------------------------------
@@ -331,6 +332,22 @@ def main():
 
     print("Header file 'fnn_layout.h' generated successfully.")
 
+    # Format with clang-format if available
+    try:
+        subprocess.run(
+            ["clang-format", "--version"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["clang-format", "-i", os.path.join(args.output_dir, "fnn_layout.h")],
+            check=True,
+        )
+        print("  Formatted 'fnn_layout.h' with clang-format.")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        print("  clang-format not available; skipping formatting of 'fnn_layout.h'.")
+
     # --- Generate source file ---
     data_arrays = generate_data_arrays(layers, activations, learning_rates)
     linking_body = generate_linking_body(layers)
@@ -341,6 +358,22 @@ def main():
             )
         )
     print("Source file 'fnn_layout.c' generated successfully.")
+
+    # Format with clang-format if available
+    try:
+        subprocess.run(
+            ["clang-format", "--version"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["clang-format", "-i", os.path.join(args.output_dir, "fnn_layout.c")],
+            check=True,
+        )
+        print("  Formatted 'fnn_layout.c' with clang-format.")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        print("  clang-format not available; skipping formatting of 'fnn_layout.c'.")
 
 
 if __name__ == "__main__":

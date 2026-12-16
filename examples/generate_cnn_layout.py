@@ -8,6 +8,7 @@
 import argparse
 import datetime
 import os
+import subprocess
 
 # -----------------------------------------------------------------------------
 # Fixed CNN topology emitted into cnn_layout.h/.c
@@ -580,7 +581,24 @@ def main():
     for n, layer in enumerate(dense):
         print(f"  D{n}: Dense({layer['in_len']} -> {layer['neurons']}, {layer['af']})")
     print("  Header file 'cnn_layout.h' generated successfully.")
+
+    # Format with clang-format if available
+    try:
+        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.h")], check=True)
+        print("  Formatted 'cnn_layout.h' with clang-format.")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        print("  clang-format not available; skipping formatting of 'cnn_layout.h'.\n")
+
     print("  Source file 'cnn_layout.c' generated successfully.")
+
+    # Format with clang-format if available
+    try:
+        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.c")], check=True)
+        print("  Formatted 'cnn_layout.c' with clang-format.")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        print("  clang-format not available; skipping formatting of 'cnn_layout.c'.\n")
 
 
 if __name__ == "__main__":
