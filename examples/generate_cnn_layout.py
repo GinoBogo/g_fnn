@@ -256,6 +256,7 @@ def generate_source(stages, dense, date):
     ]
 
     input_len = INPUT_SHAPE[0] * INPUT_SHAPE[1] * INPUT_SHAPE[2]
+    lines.append("// input")
     lines.append(f"static float INPUT_X[{input_len}] = {{0.0f}};")
     lines.append("")
 
@@ -265,6 +266,7 @@ def generate_source(stages, dense, date):
         n_out = shp[0] * shp[1] * shp[2]
 
         if stage["kind"] == "conv":
+            lines.append(f"// CNN stage {n + 1}: conv ({name})")
             lines.append(f"static float {name}_W[{stage['w_len']}] = {{0.0f}};")
             lines.append(f"static float {name}_B[{stage['b_len']}] = {{0.0f}};")
             lines.append(f"static float {name}_Z[{n_out}] = {{0.0f}};")
@@ -275,14 +277,20 @@ def generate_source(stages, dense, date):
                 f"static float {name}_AF_ARGS[{af_args_len}] = {af_args_init};"
             )
         else:
+            lines.append(f"// CNN stage {n + 1}: pool ({name})")
             lines.append(f"static float {name}_Y[{n_out}] = {{0.0f}};")
             lines.append(f"static int   {name}_ARGMAX[{stage['p_len']}] = {{0}};")
 
         lines.append(f"static float GRAD_{n}[{n_out}] = {{0.0f}};")
         lines.append("")
 
+    lines.append("// Dense (FNN) layers")
+    lines.append("")
+
     for n, layer in enumerate(dense):
         name = f"D{n}"
+        layer_kind = "output" if n == len(dense) - 1 else "hidden"
+        lines.append(f"// Dense layer {n}: {layer_kind} layer")
         lines.append(
             f"static float {name}_W[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};"
         )
@@ -297,6 +305,7 @@ def generate_source(stages, dense, date):
         lines.append(f"static const g_act_func_type_t {name}_AF_TYPE = {layer['af']};")
         lines.append("")
 
+    lines.append("// actual outputs (Y target)")
     lines.append(f"static float OUT_YT[{dense[-1]['neurons']}] = {{0.0f}};")
     lines.append("")
 
@@ -443,6 +452,8 @@ def generate_source(stages, dense, date):
     )
 
     # Dense pages
+    lines.append("    // Dense (FNN) pages")
+    lines.append("")
     for d_n, layer in enumerate(dense):
         name = f"D{d_n}"
         lines.append(f"    // Dense layer {d_n}")

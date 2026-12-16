@@ -15,8 +15,10 @@
 // Storage
 // -----------------------------------------------------------------------------
 
+// input
 static float INPUT_X[64] = {0.0f};
 
+// CNN stage 1: conv (CONV1)
 static float CONV1_W[36]      = {0.0f};
 static float CONV1_B[4]       = {0.0f};
 static float CONV1_Z[256]     = {0.0f};
@@ -25,10 +27,12 @@ static float CONV1_dY_dZ[256] = {0.0f};
 static float CONV1_AF_ARGS[1] = {0.0f};
 static float GRAD_0[256]      = {0.0f};
 
+// CNN stage 2: pool (POOL1)
 static float POOL1_Y[64]      = {0.0f};
 static int   POOL1_ARGMAX[64] = {0};
 static float GRAD_1[64]       = {0.0f};
 
+// CNN stage 3: conv (CONV2)
 static float CONV2_W[288]     = {0.0f};
 static float CONV2_B[8]       = {0.0f};
 static float CONV2_Z[128]     = {0.0f};
@@ -37,10 +41,14 @@ static float CONV2_dY_dZ[128] = {0.0f};
 static float CONV2_AF_ARGS[1] = {0.0f};
 static float GRAD_2[128]      = {0.0f};
 
+// CNN stage 4: pool (POOL2)
 static float POOL2_Y[32]      = {0.0f};
 static int   POOL2_ARGMAX[32] = {0};
 static float GRAD_3[32]       = {0.0f};
 
+// Dense (FNN) layers
+
+// Dense layer 0: hidden layer
 static float                   D0_W[16][33]  = {{0.0f}};
 static float                   D0_Z[16]      = {0.0f};
 static float                   D0_Y[16]      = {0.0f};
@@ -50,6 +58,7 @@ static float                   D0_AF_ARGS[1] = {0.0f};
 static float                   D0_LR         = 0.005f;
 static const g_act_func_type_t D0_AF_TYPE    = GELU;
 
+// Dense layer 1: output layer
 static float                   D1_W[3][17]   = {{0.0f}};
 static float                   D1_Z[3]       = {0.0f};
 static float                   D1_Y[3]       = {0.0f};
@@ -59,6 +68,7 @@ static float                   D1_AF_ARGS[2] = {0.0f, 0.0f};
 static float                   D1_LR         = 0.01f;
 static const g_act_func_type_t D1_AF_TYPE    = SOFTMAX;
 
+// actual outputs (Y target)
 static float OUT_YT[3] = {0.0f};
 
 static g_pool_t POOL1;
@@ -173,6 +183,8 @@ bool cnn_layout_init(cnn_layout_t *layout) {
         cnn_layout_destroy(layout);
         return false;
     }
+
+    // Dense (FNN) pages
 
     // Dense layer 0
     g_page_reset(&PAGE[0]);
