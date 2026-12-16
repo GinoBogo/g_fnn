@@ -18,7 +18,7 @@
  *
  * @param[in,out] self  Runner to reset.
  */
-static void __unsafe_reset(g_cnn_t *self) {
+static void _unsafe_reset(g_cnn_t *self) {
     self->stages     = NULL;
     self->stages_len = 0;
     self->pages      = NULL;
@@ -36,14 +36,14 @@ static void __unsafe_reset(g_cnn_t *self) {
  * @param[out] ref    Receives the stage tensor views.
  * @return true if @p stage is valid, safe and has a known kind.
  */
-typedef struct __stage_ref_t {
+typedef struct _stage_ref_t {
     f_tensor_t *x;
     f_tensor_t *y;
     f_tensor_t *de_dy;
     f_tensor_t *de_dx;
-} __stage_ref_t;
+} _stage_ref_t;
 
-static bool __stage_ref(const g_cnn_stage_t *stage, __stage_ref_t *ref) {
+static bool _stage_ref(const g_cnn_stage_t *stage, _stage_ref_t *ref) {
     bool rvalue = (stage != NULL) && (ref != NULL);
 
     ref->x     = NULL;
@@ -77,7 +77,7 @@ static bool __stage_ref(const g_cnn_stage_t *stage, __stage_ref_t *ref) {
  * @param[in] b  Second tensor.
  * @return true if both are non-NULL and their dimensions match.
  */
-static bool __tensor_dims_eq(const f_tensor_t *a, const f_tensor_t *b) {
+static bool _tensor_dims_eq(const f_tensor_t *a, const f_tensor_t *b) {
     return (a != NULL) && (b != NULL) && (a->c == b->c) && (a->h == b->h) && (a->w == b->w);
 }
 
@@ -89,26 +89,26 @@ static bool __tensor_dims_eq(const f_tensor_t *a, const f_tensor_t *b) {
  * @param[in] pages       Dense head pages.
  * @return true if every chain invariant holds.
  */
-static bool __chain_check(g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
+static bool _chain_check(g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
     bool rvalue = (stages != NULL) && (stages_len > 0) && g_network_pages_check(pages);
 
-    __stage_ref_t prev;
-    bool          have_prev = false;
+    _stage_ref_t prev;
+    bool         have_prev = false;
 
     for (int k = 0; rvalue && (k < stages_len); ++k) {
-        __stage_ref_t cur;
+        _stage_ref_t cur;
 
-        rvalue = __stage_ref(&stages[k], &cur);
+        rvalue = _stage_ref(&stages[k], &cur);
 
         if (rvalue && have_prev) {
-            rvalue = (cur.x->ptr != NULL) && (cur.x->ptr == prev.y->ptr) &&
-                     __tensor_dims_eq(cur.x, prev.y);
+            rvalue = (cur.x->ptr != NULL) && (cur.x->ptr == prev.y->ptr) && _tensor_dims_eq(cur.x, prev.y);
         }
 
         if (rvalue && have_prev) {
-            rvalue = (prev.de_dy->ptr != NULL) && (cur.de_dx->ptr != NULL) &&
-                     (prev.de_dy->ptr == cur.de_dx->ptr) &&
-                     __tensor_dims_eq(prev.de_dy, cur.de_dx);
+            rvalue = (prev.de_dy->ptr != NULL) &&           //
+                     (cur.de_dx->ptr != NULL) &&            //
+                     (prev.de_dy->ptr == cur.de_dx->ptr) && //
+                     _tensor_dims_eq(prev.de_dy, cur.de_dx);
         }
 
         if (rvalue) {
@@ -149,7 +149,7 @@ static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, 
     }
 
     if (rvalue) {
-        rvalue = __chain_check(stages, stages_len, pages);
+        rvalue = _chain_check(stages, stages_len, pages);
     }
 
     if (rvalue) {
@@ -184,7 +184,7 @@ static void Destroy(struct g_cnn_t *self) {
             self->dense.Destroy(&self->dense);
         }
 
-        __unsafe_reset(self);
+        _unsafe_reset(self);
     }
 }
 
@@ -237,9 +237,9 @@ static void Init_Weights(struct g_cnn_t *self, float bias) {
 static void Step_Forward(struct g_cnn_t *self) {
     if ((self != NULL) && self->_is_safe) {
         for (int k = 0; k < self->stages_len; ++k) {
-            __stage_ref_t ref;
+            _stage_ref_t ref;
 
-            if (!__stage_ref(&self->stages[k], &ref)) {
+            if (!_stage_ref(&self->stages[k], &ref)) {
                 return;
             }
 
@@ -268,23 +268,27 @@ static void Step_Forward(struct g_cnn_t *self) {
  * @param[out] out   Output buffer with @c page->x.len floats.
  * @return true on success; false if the page or buffers are inconsistent.
  */
-static bool __dense_input_grad(const g_page_t *page, float *out) {
+static bool _dense_input_grad(const g_page_t *page, float *out) {
     bool rvalue = (page != NULL) && (out != NULL);
 
     if (rvalue) {
         const int P = page->y.len;
         const int N = page->x.len;
 
-        rvalue = (P > 0) && (N > 0) && (page->de_dy.ptr != NULL) && (page->dy_dz.ptr != NULL) &&
-                 (page->w.ptr != NULL) && (page->y.ptr != NULL);
+        rvalue = (P > 0) &&                   //
+                 (N > 0) &&                   //
+                 (page->de_dy.ptr != NULL) && //
+                 (page->dy_dz.ptr != NULL) && //
+                 (page->w.ptr != NULL) &&     //
+                 (page->y.ptr != NULL);
     }
 
     if (rvalue) {
-        const int    P          = page->y.len;
-        const int    N          = page->x.len;
-        const bool   is_softmax = page->af_type == SOFTMAX;
-        f_matrix_t   mat        = page->w;
-        float        softmax_sum = 0.0f;
+        const int  P           = page->y.len;
+        const int  N           = page->x.len;
+        const bool is_softmax  = page->af_type == SOFTMAX;
+        f_matrix_t mat         = page->w;
+        float      softmax_sum = 0.0f;
 
         if (is_softmax) {
             for (int j = 0; j < P; ++j) {
@@ -302,8 +306,8 @@ static bool __dense_input_grad(const g_page_t *page, float *out) {
                     continue;
                 }
 
-                const float dE_dz = is_softmax ? (page->y.ptr[j] * (page->de_dy.ptr[j] - softmax_sum))
-                                               : (page->de_dy.ptr[j] * page->dy_dz.ptr[j]);
+                const float dE_dz =
+                    is_softmax ? (page->y.ptr[j] * (page->de_dy.ptr[j] - softmax_sum)) : (page->de_dy.ptr[j] * page->dy_dz.ptr[j]);
 
                 acc += dE_dz * Wj[i];
             }
@@ -326,7 +330,9 @@ static void Step_Errors(struct g_cnn_t *self, f_vector_t *actual_outputs) {
         return;
     }
 
-    if ((actual_outputs == NULL) || (actual_outputs->ptr == NULL) || (self->pages == NULL)) {
+    if ((actual_outputs == NULL) ||      //
+        (actual_outputs->ptr == NULL) || //
+        (self->pages == NULL)) {
         return;
     }
 
@@ -340,9 +346,9 @@ static void Step_Errors(struct g_cnn_t *self, f_vector_t *actual_outputs) {
         return;
     }
 
-    __stage_ref_t last;
+    _stage_ref_t last;
 
-    if (!__stage_ref(&self->stages[self->stages_len - 1], &last)) {
+    if (!_stage_ref(&self->stages[self->stages_len - 1], &last)) {
         return;
     }
 
@@ -354,14 +360,14 @@ static void Step_Errors(struct g_cnn_t *self, f_vector_t *actual_outputs) {
 
     self->dense.Step_Errors(&self->dense, actual_outputs);
 
-    if (!__dense_input_grad(p0, last.de_dy->ptr)) {
+    if (!_dense_input_grad(p0, last.de_dy->ptr)) {
         return;
     }
 
     for (int k = self->stages_len - 1; k >= 0; --k) {
-        __stage_ref_t ref;
+        _stage_ref_t ref;
 
-        if (!__stage_ref(&self->stages[k], &ref)) {
+        if (!_stage_ref(&self->stages[k], &ref)) {
             return;
         }
 
@@ -426,7 +432,7 @@ static void Step_Backward(struct g_cnn_t *self) {
  */
 void g_cnn_link(g_cnn_t *self) {
     if (self != NULL) {
-        __unsafe_reset(self);
+        _unsafe_reset(self);
         g_network_link(&self->dense);
 
         self->Create              = Create;

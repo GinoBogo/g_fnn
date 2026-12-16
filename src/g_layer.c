@@ -25,7 +25,7 @@
  *
  * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
  */
-static void __unsafe_reset(g_layer_t *self) {
+static void _unsafe_reset(g_layer_t *self) {
     assert(self != NULL);
     // variables
     self->page        = NULL;
@@ -50,7 +50,7 @@ static void __unsafe_reset(g_layer_t *self) {
  * @param[in]  fan_in  Number of inputs per neuron (must be > 0).
  * @param[in]  bias  Bias value written to weights[fan_in].
  */
-static void __he_uniform_init(float *weights, int fan_in, float bias) {
+static void _he_uniform_init(float *weights, int fan_in, float bias) {
     const float std_dev = sqrtf(6.0f / fan_in);
 
     for (int i = 0; i < fan_in; ++i) {
@@ -71,7 +71,7 @@ static void __he_uniform_init(float *weights, int fan_in, float bias) {
  * @param[in]  fan_out  Number of neurons in the layer.
  * @param[in]  bias  Bias value written to weights[fan_in].
  */
-static void __xavier_uniform_init(float *weights, int fan_in, int fan_out, float bias) {
+static void _xavier_uniform_init(float *weights, int fan_in, int fan_out, float bias) {
     const float std_dev = sqrtf(6.0f / (fan_in + fan_out));
 
     for (int i = 0; i < fan_in; ++i) {
@@ -97,7 +97,7 @@ static void __xavier_uniform_init(float *weights, int fan_in, int fan_out, float
  *         fails.
  */
 static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
-    bool rvalue = self != NULL;
+    bool   rvalue       = self != NULL;
     float *velocity_ptr = NULL;
     int    velocity_row = 0;
     int    velocity_col = 0;
@@ -116,7 +116,7 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
             velocity_ptr = calloc(page->w.row * page->w.col, sizeof(float));
             velocity_row = page->w.row;
             velocity_col = page->w.col;
-            rvalue = velocity_ptr != NULL;
+            rvalue       = velocity_ptr != NULL;
         }
 
         if (rvalue) {
@@ -148,8 +148,8 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
         self->_is_safe = rvalue;
 
         if (rvalue) {
-            self->page = page; // "shallow copy"
-            self->l_id = l_id;
+            self->page               = page; // "shallow copy"
+            self->l_id               = l_id;
             self->page->velocity.ptr = velocity_ptr;
             self->page->velocity.row = velocity_row;
             self->page->velocity.col = velocity_col;
@@ -194,7 +194,7 @@ static void Destroy(struct g_layer_t *self) {
             free(self->neurons.ptr);
         }
 
-        __unsafe_reset(self);
+        _unsafe_reset(self);
     }
 }
 
@@ -232,7 +232,7 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
                     float *Wj = f_matrix_row(&self->page->w, j);
 
                     if (Wj != NULL) {
-                        __he_uniform_init(Wj, fan_in, bias);
+                        _he_uniform_init(Wj, fan_in, bias);
                     }
                 }
             } break;
@@ -246,7 +246,7 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
                     float *Wj = f_matrix_row(&self->page->w, j);
 
                     if (Wj != NULL) {
-                        __xavier_uniform_init(Wj, fan_in, fan_out, bias);
+                        _xavier_uniform_init(Wj, fan_in, fan_out, bias);
                     }
                 }
             } break;
@@ -258,7 +258,7 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
                     float *Wj = f_matrix_row(&self->page->w, j);
 
                     if (Wj != NULL) {
-                        __xavier_uniform_init(Wj, fan_in, fan_out, bias);
+                        _xavier_uniform_init(Wj, fan_in, fan_out, bias);
                     }
                 }
             } break;
@@ -537,7 +537,7 @@ static void Step_Backward(struct g_layer_t *self) {
 void g_layer_link(g_layer_t *self) {
     if (self != NULL) {
         // variables & intrinsic
-        __unsafe_reset(self);
+        _unsafe_reset(self);
 
         // functions
         self->Create        = Create;

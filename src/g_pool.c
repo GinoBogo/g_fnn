@@ -21,7 +21,7 @@
  *
  * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
  */
-static void __unsafe_reset(g_pool_t *self) {
+static void _unsafe_reset(g_pool_t *self) {
     // configuration
     self->l_id = -1;
     self->in_c = 0;
@@ -33,10 +33,10 @@ static void __unsafe_reset(g_pool_t *self) {
     self->sw   = 0;
 
     // buffers
-    self->x     = (f_tensor_t){NULL, 0, 0, 0};
-    self->y     = (f_tensor_t){NULL, 0, 0, 0};
-    self->de_dy = (f_tensor_t){NULL, 0, 0, 0};
-    self->de_dx = (f_tensor_t){NULL, 0, 0, 0};
+    self->x      = (f_tensor_t){NULL, 0, 0, 0};
+    self->y      = (f_tensor_t){NULL, 0, 0, 0};
+    self->de_dy  = (f_tensor_t){NULL, 0, 0, 0};
+    self->de_dx  = (f_tensor_t){NULL, 0, 0, 0};
     self->argmax = NULL;
 
     // computed
@@ -58,7 +58,7 @@ static void __unsafe_reset(g_pool_t *self) {
  * @param[in] w    Expected width.
  * @return true if the pointer is non-NULL and all dimensions match.
  */
-static bool __tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
+static bool _tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
     return (ten != NULL) && (ten->ptr != NULL) && (ten->c == c) && (ten->h == h) && (ten->w == w);
 }
 
@@ -70,7 +70,7 @@ static bool __tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
  * @param[in] stride  Stride.
  * @return Output size, or 0 if the geometry is invalid.
  */
-static int __out_dim(int in, int k, int stride) {
+static int _out_dim(int in, int k, int stride) {
     int rvalue = 0;
 
     if ((in > 0) && (k > 0) && (stride > 0) && (in >= k)) {
@@ -87,7 +87,7 @@ static int __out_dim(int in, int k, int stride) {
  * @param[in] n     Number of entries.
  * @return true if all non-NULL entries are pairwise distinct.
  */
-static bool __no_alias(const void *const *ptrs, int n) {
+static bool _no_alias(const void *const *ptrs, int n) {
     bool rvalue = true;
 
     for (int i = 0; i < n; ++i) {
@@ -114,8 +114,8 @@ static bool Create(struct g_pool_t *self) {
         rvalue = g_pool_check(self);
 
         if (rvalue) {
-            self->out_h = __out_dim(self->in_h, self->kh, self->sh);
-            self->out_w = __out_dim(self->in_w, self->kw, self->sw);
+            self->out_h = _out_dim(self->in_h, self->kh, self->sh);
+            self->out_w = _out_dim(self->in_w, self->kw, self->sw);
             rvalue      = (self->out_h > 0) && (self->out_w > 0);
         }
 
@@ -140,7 +140,7 @@ static bool Create(struct g_pool_t *self) {
  */
 static void Destroy(struct g_pool_t *self) {
     if (self != NULL) {
-        __unsafe_reset(self);
+        _unsafe_reset(self);
     }
 }
 
@@ -155,8 +155,8 @@ static void Destroy(struct g_pool_t *self) {
  */
 static void Step_Forward(struct g_pool_t *self) {
     if ((self != NULL) && self->_is_safe) {
-        const float *X = self->x.ptr;
-        float       *Y = self->y.ptr;
+        const float *X   = self->x.ptr;
+        float       *Y   = self->y.ptr;
         int         *arg = self->argmax;
 
         if ((X == NULL) || (Y == NULL) || (arg == NULL)) {
@@ -278,7 +278,7 @@ static void Step_Backward(struct g_pool_t *self) {
  */
 void g_pool_link(g_pool_t *self) {
     if (self != NULL) {
-        __unsafe_reset(self);
+        _unsafe_reset(self);
 
         self->Create        = Create;
         self->Destroy       = Destroy;
@@ -299,27 +299,27 @@ bool g_pool_check(const g_pool_t *self) {
     bool rvalue = self != NULL;
 
     if (rvalue) {
-        rvalue = (self->in_c > 0) && (self->in_h > 0) && (self->in_w > 0) && (self->kh > 0) &&
-                 (self->kw > 0) && (self->sh > 0) && (self->sw > 0);
+        rvalue = (self->in_c > 0) && (self->in_h > 0) && (self->in_w > 0) && (self->kh > 0) && (self->kw > 0) && (self->sh > 0) &&
+                 (self->sw > 0);
     }
 
     int out_h = 0;
     int out_w = 0;
 
     if (rvalue) {
-        out_h  = __out_dim(self->in_h, self->kh, self->sh);
-        out_w  = __out_dim(self->in_w, self->kw, self->sw);
+        out_h  = _out_dim(self->in_h, self->kh, self->sh);
+        out_w  = _out_dim(self->in_w, self->kw, self->sw);
         rvalue = (out_h > 0) && (out_w > 0);
     }
 
     if (rvalue) {
-        rvalue = __tensor_matches(&self->x, self->in_c, self->in_h, self->in_w);
-        rvalue = rvalue && __tensor_matches(&self->y, self->in_c, out_h, out_w);
-        rvalue = rvalue && __tensor_matches(&self->de_dy, self->in_c, out_h, out_w);
+        rvalue = _tensor_matches(&self->x, self->in_c, self->in_h, self->in_w);
+        rvalue = rvalue && _tensor_matches(&self->y, self->in_c, out_h, out_w);
+        rvalue = rvalue && _tensor_matches(&self->de_dy, self->in_c, out_h, out_w);
     }
 
     if (rvalue && (self->de_dx.ptr != NULL)) {
-        rvalue = __tensor_matches(&self->de_dx, self->in_c, self->in_h, self->in_w);
+        rvalue = _tensor_matches(&self->de_dx, self->in_c, self->in_h, self->in_w);
     }
 
     if (rvalue) {
@@ -336,7 +336,7 @@ bool g_pool_check(const g_pool_t *self) {
         ptrs[n++] = (self->de_dx.ptr != NULL) ? (const void *)self->de_dx.ptr : NULL;
         ptrs[n++] = (const void *)self->argmax;
 
-        rvalue = __no_alias(ptrs, n);
+        rvalue = _no_alias(ptrs, n);
     }
 
     return rvalue;

@@ -25,7 +25,7 @@
  *
  * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
  */
-static void __unsafe_reset(g_conv_t *self) {
+static void _unsafe_reset(g_conv_t *self) {
     // configuration
     self->l_id  = -1;
     self->in_c  = 0;
@@ -81,8 +81,12 @@ static void __unsafe_reset(g_conv_t *self) {
  * @param[in] w    Expected width.
  * @return true if the pointer is non-NULL and all dimensions match.
  */
-static bool __tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
-    return (ten != NULL) && (ten->ptr != NULL) && (ten->c == c) && (ten->h == h) && (ten->w == w);
+static bool _tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
+    return (ten != NULL) &&      //
+           (ten->ptr != NULL) && //
+           (ten->c == c) &&      //
+           (ten->h == h) &&      //
+           (ten->w == w);
 }
 
 /**
@@ -94,7 +98,7 @@ static bool __tensor_matches(const f_tensor_t *ten, int c, int h, int w) {
  * @param[in] af_type  Activation type to test.
  * @return true for the supported elementwise activations.
  */
-static bool __af_is_supported(g_act_func_type_t af_type) {
+static bool _af_is_supported(g_act_func_type_t af_type) {
     switch (af_type) {
         case LINEAR:
         case TANH:
@@ -124,7 +128,7 @@ static bool __af_is_supported(g_act_func_type_t af_type) {
  * @param[in] stride Stride.
  * @return Output size, or 0 if the geometry is invalid.
  */
-static int __out_dim(int in, int k, int pad, int stride) {
+static int _out_dim(int in, int k, int pad, int stride) {
     int rvalue = 0;
 
     if ((in > 0) && (k > 0) && (pad >= 0) && (stride > 0)) {
@@ -143,7 +147,7 @@ static int __out_dim(int in, int k, int pad, int stride) {
  * @param[in] n     Number of entries.
  * @return true if all non-NULL entries are pairwise distinct.
  */
-static bool __no_alias(const float *const *ptrs, int n) {
+static bool _no_alias(const float *const *ptrs, int n) {
     bool rvalue = true;
 
     for (int i = 0; i < n; ++i) {
@@ -165,7 +169,7 @@ static bool __no_alias(const float *const *ptrs, int n) {
  *
  * @param[in,out] self  Safe convolution layer.
  */
-static void __apply_activation(g_conv_t *self) {
+static void _apply_activation(g_conv_t *self) {
     const int n = f_tensor_len(&self->y);
 
     if ((n <= 0) || (self->af_call == NULL)) {
@@ -174,15 +178,15 @@ static void __apply_activation(g_conv_t *self) {
 
     g_page_t page;
     g_page_reset(&page);
-    page.af_type     = self->af_type;
-    page.af_call     = self->af_call;
-    page.af_args     = self->af_args;
-    page.z.ptr       = self->z.ptr;
-    page.z.len       = n;
-    page.y.ptr       = self->y.ptr;
-    page.y.len       = n;
-    page.dy_dz.ptr   = self->dy_dz.ptr;
-    page.dy_dz.len   = n;
+    page.af_type   = self->af_type;
+    page.af_call   = self->af_call;
+    page.af_args   = self->af_args;
+    page.z.ptr     = self->z.ptr;
+    page.z.len     = n;
+    page.y.ptr     = self->y.ptr;
+    page.y.len     = n;
+    page.dy_dz.ptr = self->dy_dz.ptr;
+    page.dy_dz.len = n;
 
     for (int i = 0; i < n; ++i) {
         page.af_call(&page, i);
@@ -205,8 +209,8 @@ static bool Create(struct g_conv_t *self) {
         rvalue = g_conv_check(self);
 
         if (rvalue) {
-            self->out_h   = __out_dim(self->in_h, self->kh, self->ph, self->sh);
-            self->out_w   = __out_dim(self->in_w, self->kw, self->pw, self->sw);
+            self->out_h   = _out_dim(self->in_h, self->kh, self->ph, self->sh);
+            self->out_w   = _out_dim(self->in_w, self->kw, self->pw, self->sw);
             self->af_call = g_activation_resolve(self->af_type);
 
             rvalue = (self->out_h > 0) && (self->out_w > 0) && (self->af_call != NULL);
@@ -234,7 +238,7 @@ static bool Create(struct g_conv_t *self) {
  */
 static void Destroy(struct g_conv_t *self) {
     if (self != NULL) {
-        __unsafe_reset(self);
+        _unsafe_reset(self);
     }
 }
 
@@ -250,7 +254,10 @@ static void Destroy(struct g_conv_t *self) {
  * @param[in]     bias  Bias value written to every output channel.
  */
 static void Init_Weights(struct g_conv_t *self, float bias) {
-    if ((self != NULL) && self->_is_safe && (self->w.ptr != NULL) && (self->b.ptr != NULL)) {
+    if ((self != NULL) &&        //
+        self->_is_safe &&        //
+        (self->w.ptr != NULL) && //
+        (self->b.ptr != NULL)) {
         const int fan_in  = self->in_c * self->kh * self->kw;
         const int fan_out = self->out_c * self->kh * self->kw;
 
@@ -271,7 +278,7 @@ static void Init_Weights(struct g_conv_t *self, float bias) {
             } break;
         }
 
-        const int denom = he_init ? fan_in : (fan_in + fan_out);
+        const int   denom   = he_init ? fan_in : (fan_in + fan_out);
         const float std_dev = (denom > 0) ? sqrtf(6.0f / (float)denom) : 0.0f;
 
         for (int i = 0; i < self->w.len; ++i) {
@@ -299,7 +306,11 @@ static void Step_Forward(struct g_conv_t *self) {
         const float *B = self->b.ptr;
         float       *Z = self->z.ptr;
 
-        if ((X == NULL) || (W == NULL) || (B == NULL) || (Z == NULL) || (self->y.ptr == NULL) ||
+        if ((X == NULL) ||           //
+            (W == NULL) ||           //
+            (B == NULL) ||           //
+            (Z == NULL) ||           //
+            (self->y.ptr == NULL) || //
             (self->dy_dz.ptr == NULL)) {
             return;
         }
@@ -338,7 +349,7 @@ static void Step_Forward(struct g_conv_t *self) {
             }
         }
 
-        __apply_activation(self);
+        _apply_activation(self);
 
         self->_fwd_done = true;
         self->_err_done = false;
@@ -464,7 +475,11 @@ static void Step_Backward(struct g_conv_t *self) {
         float       *B     = self->b.ptr;
         const float  lr    = self->lr;
 
-        if ((X == NULL) || (dE_dy == NULL) || (dY_dZ == NULL) || (W == NULL) || (B == NULL)) {
+        if ((X == NULL) ||     //
+            (dE_dy == NULL) || //
+            (dY_dZ == NULL) || //
+            (W == NULL) ||     //
+            (B == NULL)) {
             return;
         }
 
@@ -530,7 +545,7 @@ static void Step_Backward(struct g_conv_t *self) {
  */
 void g_conv_link(g_conv_t *self) {
     if (self != NULL) {
-        __unsafe_reset(self);
+        _unsafe_reset(self);
 
         self->Create        = Create;
         self->Destroy       = Destroy;
@@ -552,9 +567,16 @@ bool g_conv_check(const g_conv_t *self) {
     bool rvalue = self != NULL;
 
     if (rvalue) {
-        const bool dims_ok = (self->in_c > 0) && (self->in_h > 0) && (self->in_w > 0) && (self->out_c > 0) &&
-                             (self->kh > 0) && (self->kw > 0) && (self->sh > 0) && (self->sw > 0) &&
-                             (self->ph >= 0) && (self->pw >= 0);
+        const bool dims_ok = (self->in_c > 0) &&  //
+                             (self->in_h > 0) &&  //
+                             (self->in_w > 0) &&  //
+                             (self->out_c > 0) && //
+                             (self->kh > 0) &&    //
+                             (self->kw > 0) &&    //
+                             (self->sh > 0) &&    //
+                             (self->sw > 0) &&    //
+                             (self->ph >= 0) &&   //
+                             (self->pw >= 0);
 
         rvalue = dims_ok;
     }
@@ -563,21 +585,21 @@ bool g_conv_check(const g_conv_t *self) {
     int out_w = 0;
 
     if (rvalue) {
-        out_h  = __out_dim(self->in_h, self->kh, self->ph, self->sh);
-        out_w  = __out_dim(self->in_w, self->kw, self->pw, self->sw);
+        out_h  = _out_dim(self->in_h, self->kh, self->ph, self->sh);
+        out_w  = _out_dim(self->in_w, self->kw, self->pw, self->sw);
         rvalue = (out_h > 0) && (out_w > 0);
     }
 
     if (rvalue) {
-        rvalue = __tensor_matches(&self->x, self->in_c, self->in_h, self->in_w);
-        rvalue = rvalue && __tensor_matches(&self->z, self->out_c, out_h, out_w);
-        rvalue = rvalue && __tensor_matches(&self->y, self->out_c, out_h, out_w);
-        rvalue = rvalue && __tensor_matches(&self->dy_dz, self->out_c, out_h, out_w);
-        rvalue = rvalue && __tensor_matches(&self->de_dy, self->out_c, out_h, out_w);
+        rvalue = _tensor_matches(&self->x, self->in_c, self->in_h, self->in_w);
+        rvalue = rvalue && _tensor_matches(&self->z, self->out_c, out_h, out_w);
+        rvalue = rvalue && _tensor_matches(&self->y, self->out_c, out_h, out_w);
+        rvalue = rvalue && _tensor_matches(&self->dy_dz, self->out_c, out_h, out_w);
+        rvalue = rvalue && _tensor_matches(&self->de_dy, self->out_c, out_h, out_w);
     }
 
     if (rvalue && (self->de_dx.ptr != NULL)) {
-        rvalue = __tensor_matches(&self->de_dx, self->in_c, self->in_h, self->in_w);
+        rvalue = _tensor_matches(&self->de_dx, self->in_c, self->in_h, self->in_w);
     }
 
     if (rvalue) {
@@ -588,7 +610,7 @@ bool g_conv_check(const g_conv_t *self) {
     }
 
     if (rvalue) {
-        rvalue = __af_is_supported(self->af_type);
+        rvalue = _af_is_supported(self->af_type);
         rvalue = rvalue && (g_activation_resolve(self->af_type) != NULL);
     }
 
@@ -621,7 +643,7 @@ bool g_conv_check(const g_conv_t *self) {
             ptrs[n++] = self->af_args.ptr;
         }
 
-        rvalue = __no_alias(ptrs, n);
+        rvalue = _no_alias(ptrs, n);
     }
 
     return rvalue;

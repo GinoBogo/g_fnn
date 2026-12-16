@@ -26,7 +26,7 @@
  *
  * @note Derivative dy/dz = 1.
  */
-static void __af_linear(g_page_t *page, int n_id) {
+static void _af_linear(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -47,7 +47,7 @@ static void __af_linear(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = 1 - y*y.
  */
-static void __af_tanh(g_page_t *page, int n_id) {
+static void _af_tanh(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -68,7 +68,7 @@ static void __af_tanh(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = z > 0 ? 1 : 0 (0 at z == 0).
  */
-static void __af_relu(g_page_t *page, int n_id) {
+static void _af_relu(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -89,7 +89,7 @@ static void __af_relu(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = z > 0 ? 1 : alpha.
  */
-static void __af_leaky_relu(g_page_t *page, int n_id) {
+static void _af_leaky_relu(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -113,7 +113,7 @@ static void __af_leaky_relu(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = z > 0 ? 1 : beta.
  */
-static void __af_prelu(g_page_t *page, int n_id) {
+static void _af_prelu(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -137,7 +137,7 @@ static void __af_prelu(g_page_t *page, int n_id) {
  * @note Derivative dy/dz = y + sigma*(1 - y), equivalent to sigma + y*(1 -
  *       sigma).
  */
-static void __af_swish(g_page_t *page, int n_id) {
+static void _af_swish(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -160,7 +160,7 @@ static void __af_swish(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = z > 0 ? 1 : y + alpha.
  */
-static void __af_elu(g_page_t *page, int n_id) {
+static void _af_elu(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -184,7 +184,7 @@ static void __af_elu(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = sigmoid(z), computed stably per branch.
  */
-static void __af_softplus(g_page_t *page, int n_id) {
+static void _af_softplus(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -218,7 +218,7 @@ static void __af_softplus(g_page_t *page, int n_id) {
  *       short-circuit to the saturated limits (z, 1) and (0, 0): tanhf
  *       saturates exactly there, so the exact form would yield 0 * inf = NaN.
  */
-static void __af_gelu(g_page_t *page, int n_id) {
+static void _af_gelu(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -255,7 +255,7 @@ static void __af_gelu(g_page_t *page, int n_id) {
  * @note Derivative dy/dz = 0 for z <= -3, (2*z + 3)/6 for -3 < z < 3 and 1
  *       for z >= 3; at the two kinks the one-sided subgradient is selected.
  */
-static void __af_hard_swish(g_page_t *page, int n_id) {
+static void _af_hard_swish(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -286,7 +286,7 @@ static void __af_hard_swish(g_page_t *page, int n_id) {
  *
  * @note Derivative dy/dz = y*(1 - y).
  */
-static void __af_sigmoid(g_page_t *page, int n_id) {
+static void _af_sigmoid(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -312,7 +312,7 @@ static void __af_sigmoid(g_page_t *page, int n_id) {
  *       g_layer Step_Errors/Step_Backward, which bypass @c dy_dz for SOFTMAX
  *       pages.
  */
-static void __af_softmax(g_page_t *page, int n_id) {
+static void _af_softmax(g_page_t *page, int n_id) {
     float *Z = &page->z.ptr[n_id];
     float *Y = &page->y.ptr[n_id];
 
@@ -336,7 +336,7 @@ static void __af_softmax(g_page_t *page, int n_id) {
  *
  * @param[in,out] self  Neuron to reset; must be non-NULL (asserted).
  */
-static void __unsafe_reset(g_neuron_t *self) {
+static void _unsafe_reset(g_neuron_t *self) {
     assert(self != NULL);
     // variables
     self->page = NULL;
@@ -358,51 +358,51 @@ g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type) {
 
     switch (af_type) {
         case LINEAR: {
-            rvalue = __af_linear;
+            rvalue = _af_linear;
         } break;
 
         case TANH: {
-            rvalue = __af_tanh;
+            rvalue = _af_tanh;
         } break;
 
         case RELU: {
-            rvalue = __af_relu;
+            rvalue = _af_relu;
         } break;
 
         case LEAKY_RELU: {
-            rvalue = __af_leaky_relu;
+            rvalue = _af_leaky_relu;
         } break;
 
         case PRELU: {
-            rvalue = __af_prelu;
+            rvalue = _af_prelu;
         } break;
 
         case SWISH: {
-            rvalue = __af_swish;
+            rvalue = _af_swish;
         } break;
 
         case ELU: {
-            rvalue = __af_elu;
+            rvalue = _af_elu;
         } break;
 
         case SOFTPLUS: {
-            rvalue = __af_softplus;
+            rvalue = _af_softplus;
         } break;
 
         case GELU: {
-            rvalue = __af_gelu;
+            rvalue = _af_gelu;
         } break;
 
         case HARD_SWISH: {
-            rvalue = __af_hard_swish;
+            rvalue = _af_hard_swish;
         } break;
 
         case SIGMOID: {
-            rvalue = __af_sigmoid;
+            rvalue = _af_sigmoid;
         } break;
 
         case SOFTMAX: {
-            rvalue = __af_softmax;
+            rvalue = _af_softmax;
         } break;
 
         default: { // UNKNOWN or out of range: no silent fallback
@@ -423,7 +423,7 @@ g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type) {
  * @param[in] page  Page to check.
  * @return true if the requirements hold (or none apply); false otherwise.
  */
-static bool __af_args_check(g_page_t *page) {
+static bool _af_args_check(g_page_t *page) {
     bool rvalue = page != NULL;
 
     if (rvalue) {
@@ -481,7 +481,7 @@ static bool Create(struct g_neuron_t *self, g_page_t *page, int n_id) {
         }
 
         if (rvalue) {
-            rvalue = __af_args_check(page);
+            rvalue = _af_args_check(page);
         }
 
         if (rvalue && (page->af_call != NULL)) {
@@ -515,7 +515,7 @@ static bool Create(struct g_neuron_t *self, g_page_t *page, int n_id) {
  */
 static void Destroy(struct g_neuron_t *self) {
     if (self != NULL) {
-        __unsafe_reset(self);
+        _unsafe_reset(self);
     }
 }
 
@@ -583,7 +583,7 @@ static void Step_Forward_Y(struct g_neuron_t *self) {
 void g_neuron_link(g_neuron_t *self) {
     if (self != NULL) {
         // variables & intrinsic
-        __unsafe_reset(self);
+        _unsafe_reset(self);
 
         // functions
         self->Create         = Create;

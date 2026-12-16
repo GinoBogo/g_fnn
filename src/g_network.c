@@ -25,7 +25,7 @@
  *
  * @param[in,out] self  Network to reset; must be non-NULL (asserted).
  */
-static void __unsafe_reset(g_network_t *self) {
+static void _unsafe_reset(g_network_t *self) {
     assert(self != NULL);
     // variables
     self->pages      = NULL;
@@ -138,7 +138,7 @@ static void Destroy(struct g_network_t *self) {
             free(self->layers.ptr);
         }
 
-        __unsafe_reset(self);
+        _unsafe_reset(self);
     }
 }
 
@@ -382,7 +382,7 @@ bool g_network_pages_check(g_pages_t *pages) {
 void g_network_link(g_network_t *self) {
     if (self != NULL) {
         // variables & intrinsic
-        __unsafe_reset(self);
+        _unsafe_reset(self);
 
         // functions
         self->Create              = Create;
