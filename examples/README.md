@@ -151,29 +151,28 @@ python3 iris_dataset.py --size 2500 --noise-max 0.02 --seed 42
 cd ..
 ```
 
-**Run.** From the repository root — a missing `-w` file is initialized with
-random weights, and training writes the trained weights back into the example
-directory, so validation can reuse them (the initial file uses a distinct name
-to avoid reusing the 7-segment weights):
+**Run.** From the repository root. Training initializes random weights when
+the `-w` file is missing, and `-x` stores the trained ones, so validation
+starts from that file instead:
 
 ```sh
 cd build
 
-./examples/g_fnn_iris/g_fnn_iris -t -w fnn_iris_weights.cfg \
+./examples/g_fnn_iris/g_fnn_iris -t -w fnn_iris_init.cfg \
     -d ../examples/g_fnn_iris/fnn_dataset.set1 \
     -s ../examples/g_fnn_iris/fnn_output.set1 \
-    -x ../examples/g_fnn_iris/fnn_weights.cfg
+    -x fnn_iris_weights.cfg
 
 ./examples/g_fnn_iris/g_fnn_iris -v \
-    -w ../examples/g_fnn_iris/fnn_weights.cfg \
+    -w fnn_iris_weights.cfg \
     -d ../examples/g_fnn_iris/fnn_dataset.set2 \
     -s ../examples/g_fnn_iris/fnn_output.set2
 ```
 
-The validation run prints the accuracy (typically 96–97 % after one training
-pass; the shipped `fnn_weights.cfg` was trained this way). Modes and file
-options are the same as for the 7-segment demo (`-t/-i/-v` required,
-`-w/-d/-s/-x/-o/-h`).
+Training is required first: on a fresh build, validating without it would use
+newly created random weights (about 20–35 % accuracy). One training pass
+typically reaches 96–97 % on the 150-row test set. Modes and file options are
+the same as for the 7-segment demo (`-t/-i/-v` required, `-w/-d/-s/-x/-o/-h`).
 
 ## License
 
