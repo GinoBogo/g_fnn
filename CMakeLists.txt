@@ -5,5 +5,10 @@ set(CMAKE_CXX_COMPILER clang++)
 
 project(g_fnn VERSION 1.0)
 
+enable_testing()
+
 # Add examples
 add_subdirectory(examples/g_fnn_7segment_led)
+
+# Add tests
+add_subdirectory(tests)

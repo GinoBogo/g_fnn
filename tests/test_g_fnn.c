@@ -1,7 +1,7 @@
 // -----------------------------------------------------------------------------
 // @file test_g_fnn.c
 //
-// Regression tests for the src/ fixes (see .opencode/plans/2026-12-16_01_*).
+// Regression tests for the src/ fixes
 //
 // Build & run:
 //   clang -std=c11 -Wall -Wextra -fsanitize=address,undefined -I src \
