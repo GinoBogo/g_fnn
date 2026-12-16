@@ -12,6 +12,7 @@ Shared utilities:
 |---|---|
 | `data_reader.{c,h}`, `data_writer.{c,h}` | Float vector/matrix text IO. Reader skips `#` comment lines; writer emits `#` remark lines and `%14.6e` comma-separated values. |
 | `generate_fnn_layout.py` | Generates `fnn_layout.h/.c`: static buffers plus page wiring for a feed-forward network. Interactive prompts, or `--layers/--activations/--learning-rates/--output-dir`. |
+| `generate_cnn_layout.py` | Generates `cnn_layout.h/.c`: static buffers, Conv2D/MaxPool2D stage wiring, dense pages and `cnn_layout_init/destroy` for the fixed `g_fnn_cnn_shapes` topology (`--output-dir`). |
 | `copy_file_lines.py` | Copy the first *N* lines of a file (`-i/-o/-n`). |
 | `split_file_lines.py` | Split a file into its first *N* lines and the remainder (`-i/-o1/-o2/-n`). |
 
@@ -21,6 +22,7 @@ Examples:
 |---|---|
 | [`g_fnn_7segment_led`](#7-segment-led) | 7-segment LED digit recognition: train, infer, and validate. |
 | [`g_fnn_iris`](#iris-flower-classification) | Iris flower classification: train, infer, and validate. |
+| [`g_fnn_cnn_shapes`](#cnn-shape-classification) | Synthetic 8×8 shape classification with Conv2D/MaxPool2D layers: train, infer, and validate. |
 
 ## Prerequisites
 
@@ -173,6 +175,77 @@ Training is required first: on a fresh build, validating without it would use
 newly created random weights (about 20–35 % accuracy). One training pass
 typically reaches 96–97 % on the 150-row test set. Modes and file options are
 the same as for the 7-segment demo (`-t/-i/-v` required, `-w/-d/-s/-x/-o/-h`).
+
+## CNN shape classification
+
+A hybrid CNN/dense network that classifies 8×8 grayscale images into `square`,
+`circle` or `cross`. The front end is native C (`Conv2D` + `MaxPool2D`) and
+the classification head is a conventional dense network:
+
+```
+Input 1×8×8
+→ Conv2D(4 filters, 3×3, pad 1, stride 1, GELU)  → 4×8×8
+→ MaxPool2D(2×2, stride 2)                       → 4×4×4
+→ Conv2D(8 filters, 3×3, pad 1, stride 1, GELU)  → 8×4×4
+→ MaxPool2D(2×2, stride 2)                       → 8×2×2 (32 features)
+→ Dense(32 → 16, GELU)                           → 16
+→ Dense(16 → 3, SOFTMAX)                         → 3 classes
+```
+
+The layout lives in `g_fnn_cnn_shapes/cnn_layout.{h,c}`
+(`cnn_layout_t` bundles the `g_cnn_t`, stage objects, dense pages and
+input/target vector views). Regenerate it from `examples/` with:
+
+```sh
+python3 generate_cnn_layout.py --output-dir g_fnn_cnn_shapes
+```
+
+**Data.** `shapes_dataset.py` renders synthetic 8×8 images analytically (no
+downloads): balanced classes with center jitter, size variation and additive
+pixel noise clipped to `[0.0, 1.0]`. Inputs are flattened to 64 floats;
+targets are one-hot vectors of 3 values. Generate the default sets inside
+the example directory (`.set*` files are git-ignored):
+
+```sh
+cd g_fnn_cnn_shapes
+python3 shapes_dataset.py --size 2400 --noise-max 0.08 --seed 42
+cd ..
+```
+
+This writes `cnn_dataset.set1`/`cnn_output.set1` (2400 noisy training samples)
+and `cnn_dataset.set2`/`cnn_output.set2` (300 validation samples, noise 0.05).
+
+**Run.** From the repository root:
+
+```sh
+cd build
+
+./examples/g_fnn_cnn_shapes/g_fnn_cnn_shapes -t -w cnn_weights_init.cfg \
+    -d ../examples/g_fnn_cnn_shapes/cnn_dataset.set1 \
+    -s ../examples/g_fnn_cnn_shapes/cnn_output.set1 \
+    -x cnn_weights_trained.cfg
+
+./examples/g_fnn_cnn_shapes/g_fnn_cnn_shapes -v \
+    -w cnn_weights_trained.cfg \
+    -d ../examples/g_fnn_cnn_shapes/cnn_dataset.set2 \
+    -s ../examples/g_fnn_cnn_shapes/cnn_output.set2
+```
+
+Training initializes random weights when the `-w` file is missing, trains
+online one sample at a time, and saves the conv and dense weights to `-x`;
+validation prints overall and per-class accuracy. One epoch typically reaches
+98 % or better on the validation set. Modes and file options match the other
+examples, plus `-e, --epochs <n>` (default 1).
+
+**Weight format.** Weight files use the same comma-separated text format and
+`#` remarks as the dense examples, extended for convolution stages:
+
+- `# Conv k weights`: matrix of `out_c` rows by `in_c × kh × kw` columns
+  (`W[o][i][ky][kx]` order).
+- `# Conv k bias`: matrix of `out_c` rows by 1 column.
+- `# Layer k weights`: dense page matrices (`fan_in + 1` columns, bias last).
+
+Runtime weight files (`*.cfg`) are git-ignored; do not commit trained weights.
 
 ## License
 
