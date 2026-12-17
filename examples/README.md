@@ -53,9 +53,17 @@ from `build/examples/<name>/` one more `../` level is needed.
 
 ## 7-segment LED
 
-A 7→20→20→10 feed-forward network (LEAKY_RELU hidden layers, SIGMOID
-output) that recognizes digits from noisy 7-segment patterns. Layout lives
-in `g_fnn_7segment_led/fnn_layout.{h,c}` (generated, see
+A feed-forward network that recognizes digits from noisy 7-segment
+display patterns. The network has **4 layers** (3 weight layers):
+
+1. **Input layer** — 7 neurons (the 7 segments, on/off).
+2. **Hidden layer 1** — 20 neurons, LEAKY_RELU activation.
+3. **Hidden layer 2** — 20 neurons, LEAKY_RELU activation.
+4. **Output layer** — 10 neurons (one per digit 0–9), SIGMOID activation.
+
+In short: **7 → 20 → 20 → 10**.
+
+Layout lives in `g_fnn_7segment_led/fnn_layout.{h,c}` (generated, see
 `generate_fnn_layout.py` above); datasets and scripts are in the same
 directory.
 
@@ -128,9 +136,17 @@ the layout → build → train → validate.
 
 ## Iris flower classification
 
-A 4→16→3 feed-forward network (LEAKY_RELU hidden layer, SOFTMAX output) that
-classifies an Iris flower into `setosa`, `versicolor` or `virginica` from
-sepal and petal measurements. Layout lives in `g_fnn_iris/fnn_layout.{h,c}`
+A feed-forward network that classifies an Iris flower into
+`setosa`, `versicolor` or `virginica` from sepal and petal measurements.
+The network has **3 layers** (2 weight layers):
+
+1. **Input layer** — 4 neurons (the four measurements in cm, normalized).
+2. **Hidden layer** — 16 neurons, LEAKY_RELU activation.
+3. **Output layer** — 3 neurons (one per species), SOFTMAX activation.
+
+In short: **4 → 16 → 3**.
+
+Layout lives in `g_fnn_iris/fnn_layout.{h,c}`
 (generated with `--layers 4,16,3 --activations LEAKY_RELU,SOFTMAX`); the
 dataset script embeds the canonical 150-record Iris dataset, so nothing is
 downloaded.
@@ -178,19 +194,29 @@ the same as for the 7-segment demo (`-t/-i/-v` required, `-w/-d/-s/-x/-o/-h`).
 
 ## CNN shape classification
 
-A hybrid CNN/dense network that classifies 8×8 grayscale images into `square`,
-`circle` or `cross`. The front end is native C (`Conv2D` + `MaxPool2D`) and
-the classification head is a conventional dense network:
+A hybrid network that recognizes simple shapes in small 8×8 grayscale images:
+`square`, `circle`, or `cross`. It has two parts: a small convolutional front
+end (native C `Conv2D` + `MaxPool2D`) that learns visual patterns, and a small
+dense (fully connected) classifier at the end.
 
-```
-Input 1×8×8
-→ Conv2D(4 filters, 3×3, pad 1, stride 1, GELU)  → 4×8×8
-→ MaxPool2D(2×2, stride 2)                       → 4×4×4
-→ Conv2D(8 filters, 3×3, pad 1, stride 1, GELU)  → 8×4×4
-→ MaxPool2D(2×2, stride 2)                       → 8×2×2 (32 features)
-→ Dense(32 → 16, GELU)                           → 16
-→ Dense(16 → 3, SOFTMAX)                         → 3 classes
-```
+**How the network is built (step by step):**
+
+1. **Input** — 1 grayscale image of 8×8 pixels (64 input values).
+2. **Convolution layer 1** — 4 filters of size 3×3, GELU activation. Each
+   filter learns a small pattern and produces one 8×8 feature map, so this
+   stage outputs 4 maps (4×8×8).
+3. **Max-pooling 1** — 2×2 pooling (stride 2). Shrinks each map from 8×8 to
+   4×4 by keeping the strongest signal (4×4×4).
+4. **Convolution layer 2** — 8 filters of size 3×3, GELU activation. Produces
+   8 feature maps of 4×4 (8×4×4).
+5. **Max-pooling 2** — 2×2 pooling (stride 2). Shrinks each map from 4×4 to
+   2×2, giving 8×2×2 = **32** values in total.
+6. **Dense hidden layer** — 16 neurons, GELU activation. Takes those 32 values
+   and combines them.
+7. **Dense output layer** — 3 neurons, SOFTMAX activation (one score per class:
+   `square`, `circle`, `cross`).
+
+In short: **8×8 image → 4 conv filters → pool → 8 conv filters → pool → 16 neurons → 3 outputs**.
 
 The layout lives in `g_fnn_cnn_shapes/cnn_layout.{h,c}`
 (`cnn_layout_t` bundles the `g_cnn_t`, stage objects, dense pages and
