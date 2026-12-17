@@ -38,6 +38,87 @@ typedef struct f_tensor_t {
     int    w; // number of columns
 } f_tensor_t;
 
+/*
+ * BNN  - Bayesian Neural Network
+ * CNN  - Convolutional Neural Network
+ * FFN  - Feed-Forward Network
+ * GAN  - Generative Adversarial Network
+ * LSTM - Long Short-Term Memory (networks)
+ * RNN  - Recurrent Neural Network
+ * SFFN - Shallow Feed-Forward Network
+ * VAE  - Variational Autoencoder
+ */
+
+typedef enum g_act_func_type_t {
+    LINEAR,     // for input layer (inputs value retaining)
+    TANH,       // for hidden layers (SFFN, RNN, LSTM)
+    RELU,       // for hidden layers (Deep FFN, CNN)
+    LEAKY_RELU, // for hidden layers (Deep FFN, CNN)
+    PRELU,      // for hidden layers (Deep FFN, CNN)
+    SWISH,      // for hidden layers (Deep FFN, CNN)
+    ELU,        // for hidden layers (Deep FFN, CNN)
+    SOFTPLUS,   // for hidden layers (BNN, GAN, VAE)
+    GELU,       // for hidden layers (Deep FFN, Transformer)
+    HARD_SWISH, // for hidden layers (CNN, mobile models)
+    SIGMOID,    // for output layer (binary classification)
+    SOFTMAX,    // for output layer (multi-class classification)
+    UNKNOWN = -1
+} g_act_func_type_t;
+
+typedef enum g_loss_type_t {
+    LOSS_MSE,          // mean squared error (current default)
+    LOSS_CROSS_ENTROPY // cross-entropy; pairs with SOFTMAX output
+} g_loss_type_t;
+
+struct g_page_t; // forward declaration
+
+/**
+ * @brief Activation-function callback signature.
+ *
+ * Computes @c y and @c dy_dz for one neuron, in place, in the page buffers.
+ * Implementations dispatch on the page's activation type; @p n_id must be a
+ * valid neuron index within the page.
+ *
+ * @param[in] page  Page owning the @c z/@c y/@c dy_dz buffers.
+ * @param[in] n_id  Neuron index within the page.
+ */
+typedef void (*g_act_func_call_t)(struct g_page_t *page, int n_id);
+
+typedef struct g_act_func_args_t {
+    float *ptr;
+    int    len;
+} g_act_func_args_t;
+
+typedef struct g_page_t {
+    int l_id; // layer index
+    // forward propagation
+    f_vector_t x; // X[neuron]
+    f_matrix_t w; // W[layer][neuron]
+    f_vector_t z; // Z[layer]
+    f_vector_t y; // Y[layer]
+
+    // backward propagation
+    f_vector_t dy_dz; // dY/dZ[layer]
+    f_vector_t de_dy; // dE/dY[layer]
+    float      lr;    // learning rate (adjusted per layer by Step_Adjust)
+    float      mse;   // mean squared gradient de_dy (lr heuristic, not loss)
+
+    // momentum / scheduling
+    f_matrix_t velocity; // momentum buffer, same shape as w
+    float      momentum; // momentum coefficient in [0, 1)
+    float      lr_base;  // base learning rate for scheduling
+
+    // activation function
+    g_act_func_type_t af_type;
+    g_act_func_call_t af_call;
+    g_act_func_args_t af_args;
+} g_page_t;
+
+typedef struct g_pages_t {
+    g_page_t *ptr;
+    int       len;
+} g_pages_t;
+
 // -----------------------------------------------------------------------------
 // SECTION: public API
 
@@ -94,96 +175,6 @@ extern int f_tensor_len(const f_tensor_t *ten);
  *         any dimension is not positive, or an index is out of range.
  */
 extern float *f_tensor_at(const f_tensor_t *ten, int ch, int y, int x);
-
-// -----------------------------------------------------------------------------
-/*
- * BNN  - Bayesian Neural Network
- * CNN  - Convolutional Neural Network
- * FFN  - Feed-Forward Network
- * GAN  - Generative Adversarial Network
- * LSTM - Long Short-Term Memory (networks)
- * RNN  - Recurrent Neural Network
- * SFFN - Shallow Feed-Forward Network
- * VAE  - Variational Autoencoder
- */
-
-typedef enum g_act_func_type_t {
-    LINEAR,     // for input layer (inputs value retaining)
-    TANH,       // for hidden layers (SFFN, RNN, LSTM)
-    RELU,       // for hidden layers (Deep FFN, CNN)
-    LEAKY_RELU, // for hidden layers (Deep FFN, CNN)
-    PRELU,      // for hidden layers (Deep FFN, CNN)
-    SWISH,      // for hidden layers (Deep FFN, CNN)
-    ELU,        // for hidden layers (Deep FFN, CNN)
-    SOFTPLUS,   // for hidden layers (BNN, GAN, VAE)
-    GELU,       // for hidden layers (Deep FFN, Transformer)
-    HARD_SWISH, // for hidden layers (CNN, mobile models)
-    SIGMOID,    // for output layer (binary classification)
-    SOFTMAX,    // for output layer (multi-class classification)
-    UNKNOWN = -1
-} g_act_func_type_t;
-
-// -----------------------------------------------------------------------------
-
-typedef enum g_loss_type_t {
-    LOSS_MSE,          // mean squared error (current default)
-    LOSS_CROSS_ENTROPY // cross-entropy; pairs with SOFTMAX output
-} g_loss_type_t;
-
-struct g_page_t; // forward declaration
-
-/**
- * @brief Activation-function callback signature.
- *
- * Computes @c y and @c dy_dz for one neuron, in place, in the page buffers.
- * Implementations dispatch on the page's activation type; @p n_id must be a
- * valid neuron index within the page.
- *
- * @param[in] page  Page owning the @c z/@c y/@c dy_dz buffers.
- * @param[in] n_id  Neuron index within the page.
- */
-typedef void (*g_act_func_call_t)(struct g_page_t *page, int n_id);
-
-// -----------------------------------------------------------------------------
-
-typedef struct g_act_func_args_t {
-    float *ptr;
-    int    len;
-} g_act_func_args_t;
-
-// -----------------------------------------------------------------------------
-
-typedef struct g_page_t {
-    int l_id; // layer index
-    // forward propagation
-    f_vector_t x; // X[neuron]
-    f_matrix_t w; // W[layer][neuron]
-    f_vector_t z; // Z[layer]
-    f_vector_t y; // Y[layer]
-
-    // backward propagation
-    f_vector_t dy_dz; // dY/dZ[layer]
-    f_vector_t de_dy; // dE/dY[layer]
-    float      lr;    // learning rate (adjusted per layer by Step_Adjust)
-    float      mse;   // mean squared gradient de_dy (lr heuristic, not loss)
-
-    // momentum / scheduling
-    f_matrix_t velocity; // momentum buffer, same shape as w
-    float      momentum; // momentum coefficient in [0, 1)
-    float      lr_base;  // base learning rate for scheduling
-
-    // activation function
-    g_act_func_type_t af_type;
-    g_act_func_call_t af_call;
-    g_act_func_args_t af_args;
-} g_page_t;
-
-typedef struct g_pages_t {
-    g_page_t *ptr;
-    int       len;
-} g_pages_t;
-
-// -----------------------------------------------------------------------------
 
 /**
  * @brief Reset a page to its empty/invalid state.
