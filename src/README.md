@@ -1,0 +1,216 @@
+# g_fnn — Neural Network Library in C
+
+`g_fnn` is a small C library for building and training neural networks.
+It has no external dependencies and runs entirely on the CPU. It is designed
+for low-resource hardware — CPUs and microcontrollers (MCUs) with limited
+clock speed, few cores, and little memory — rather than high-end machines.
+It also targets space-grade MCUs for satellite applications, where a single
+core around 300 MHz is typical equipment. A long-term goal is to support
+large language models (LLMs) on such hardware.
+
+**Explicit memory ownership.** Every float buffer is caller-owned and passed
+in directly, and the library works on it in place. It never allocates,
+resizes, or copies your data behind your back; the only allocations are small
+fixed bookkeeping arrays created once during `Create()`. This makes memory use predictable and
+bounded, which is a hard requirement for embedded and satellite systems with
+tight resource budgets.
+
+**On-device learning.** The library provides a built-in backpropagation
+algorithm, so a model can keep learning after it is already deployed. This
+matters for unmanned or remote systems such as satellites, which may need to
+adapt without a human operator on site.
+
+## A quick primer
+
+If you are new to neural networks, here are the basic ideas:
+
+- **Neuron** — A tiny math unit. It takes numbers in, multiplies each by a
+  learned **weight**, adds a **bias**, and sends the result through an
+  **activation function**.
+- **Layer** — A group of neurons that all look at the same input.
+- **Network** — A chain of layers. The output of one layer becomes the input
+  of the next.
+- **Training** — The network makes a guess, compares it with the correct
+  answer, and nudges its weights so the next guess is a little better. The
+  **learning rate** controls how big each nudge is.
+- **Gradient** — A signal that says how much a weight contributed to the
+  error. Backpropagation uses gradients to decide which way to nudge weights.
+
+## Core building blocks
+
+### Dense (fully connected) layers
+
+A dense layer connects every neuron to every output of the previous layer.
+Each neuron combines all its inputs using its weights and bias, then applies
+an activation function. Dense layers work well on flat data, such as a table
+of measurements, and usually form the final decision part of a network.
+
+### Convolution layers
+
+Convolution layers are designed for 2-D data such as images. A small filter
+slides across the input and looks for a pattern. The result is a **feature
+map** showing where that pattern appears. Each layer learns many filters,
+from simple edges and textures to more complex shapes. This lets the network
+recognize objects without hand-crafted rules.
+
+### Pooling layers
+
+Pooling layers make feature maps smaller. In **max pooling**, each small
+window is replaced by its strongest value. This cuts work and memory while
+keeping the most important information. Pooling has no weights to learn.
+
+### CNN runner
+
+A convolutional neural network (CNN) stacks convolution and pooling layers,
+then passes the result to a dense network for the final answer. This is the
+usual layout for image recognition and similar tasks.
+
+### Training
+
+Training is a repeated loop: make a guess, measure the error, and adjust the
+weights to reduce that error. This library trains **one sample at a time**
+using stochastic gradient descent (SGD), with optional momentum and a
+decaying learning rate.
+
+## Training order
+
+For each sample, call these steps in this exact order:
+
+1. `Step_Forward` — run the network and produce a guess.
+2. `Step_Errors` — compare the guess with the expected answer and compute
+   the error plus output gradients.
+3. `Step_Adjust` — update learning rates for the next weight change (for
+   example, apply decay).
+4. `Step_Backward` — propagate the error backwards and update the weights.
+
+Out-of-order calls are ignored. This keeps the training loop safe even if
+something is called at the wrong time.
+
+## Activation functions
+
+An activation function adds a curve to a neuron's output. Without it, a
+network could only learn straight-line relationships. Each activation below
+includes a simple description and common real-world uses.
+
+### Input and general purpose
+
+- **Linear** — Keeps the value unchanged.  
+  *Typical uses:* the input layer, regression tasks such as predicting a
+  price or temperature, and feeding raw measurements into a network.
+
+### Hidden layers
+
+- **Tanh** — Squashes values into the range -1 to 1, centered at zero.  
+  *Typical uses:* shallow networks and recurrent models (RNNs, LSTMs) for
+  time-series forecasting and speech processing.
+
+- **ReLU** — Keeps positive values and turns negatives into zero. Cheap and
+  widely used.  
+  *Typical uses:* image classifiers, face recognition, medical scan analysis,
+  recommendation systems, and fraud detection. In remote sensing and satellite
+  imagery analysis, it is a common hidden-layer choice for land-cover
+  classification and building detection.
+
+- **Leaky ReLU** — Like ReLU, but lets a small part of negative values
+  through. Helps keep neurons from going silent.  
+  *Typical uses:* deep image recognition and object detection, including
+  satellite image analysis where plain ReLU can stall training.
+
+- **PReLU** — Like leaky ReLU, but the negative slope is learned during
+  training.  
+  *Typical uses:* face recognition and image classification models that need
+  extra flexibility, such as satellite image classification and segmentation.
+
+- **Swish** — A smooth curve that often trains better than ReLU.  
+  *Typical uses:* deep image classification and object detection (for
+  example, EfficientNet-style models), including satellite image
+  classification and object detection.
+
+- **ELU** — Smooth like Swish, with negative values settling near -1.  
+  *Typical uses:* image classification and generative image models, as well
+  as satellite image classification and segmentation.
+
+- **Softplus** — A smooth version of ReLU.  
+  *Typical uses:* generative and Bayesian models (BNNs, GANs, VAEs) for image
+  generation, uncertainty estimation, and anomaly detection, including change
+  detection and anomaly analysis in satellite imagery.
+
+- **GELU** — A smooth, softly weighted ReLU. Common in transformers.  
+  *Typical uses:* chatbots, machine translation, text generation, code
+  assistants, and other LLM applications. Also used in vision transformers for
+  remote sensing image analysis, land-use classification, and change
+  detection.
+
+- **Hard Swish** — A cheap approximation of Swish, made for low-power
+  hardware.  
+  *Typical uses:* real-time object detection and image classification on
+  phones and embedded devices, and on-board satellite image analysis such as
+  fire, smoke, or infrastructure detection on low-power hardware.
+
+### Output layers
+
+- **Sigmoid** — Squashes values into the range 0 to 1, useful as a
+  probability for yes/no answers.  
+  *Typical uses:* spam vs. not spam, fraud vs. normal transaction, and
+  disease present vs. absent. In satellite imagery it suits binary screening:
+  fire vs. no fire, smoke vs. clear sky, or building vs. background (for
+  example, military or critical-infrastructure detection).
+
+- **Softmax** — Turns a whole layer's values into probabilities that sum to 1.  
+  *Typical uses:* multi-class classification such as digit or object
+  recognition, and choosing the next token in language models. For satellite
+  imagery it supports land-cover and land-use mapping, separating buildings,
+  vehicles, vegetation, water, and burn scars.
+
+Note: convolution layers accept only elementwise activations, so PReLU and
+Softmax cannot be used there.
+
+## Measuring error
+
+The dense network supports two loss functions:
+
+- **Mean squared error (MSE)** — The average squared difference between the
+  guess and the correct answer. The default; suits regression.
+- **Cross-entropy** — Measures how far predicted probabilities are from the
+  correct class. Pairs with a Softmax output for classification.
+
+## Reproducibility
+
+Weights start from random values. The library uses a global pseudo-random
+generator with optional explicit seeds, so the same seed and layout produce
+the same initial weights and results every run. This is useful for tests,
+debugging, and comparing experiments.
+
+## Modules
+
+| File | Purpose |
+|------|---------|
+| `g_page.*` | Shared data containers: vectors, matrices, tensors, and layer pages. |
+| `g_random.*` | Seeded pseudo-random generator used to initialize weights. |
+| `g_neuron.*` | One neuron: pre-activation, activation, and derivatives. |
+| `g_layer.*` | A layer of neurons bound to one page. |
+| `g_network.*` | A dense network made of chained layers. |
+| `g_conv.*` | 2-D convolution layer with training support. |
+| `g_pool.*` | 2-D max-pooling layer. |
+| `g_cnn.*` | CNN runner: convolution/pooling stages plus a dense head. |
+
+Each module has a `.h` header describing its public API and a `.c` file with
+the implementation.
+
+## Basic usage flow
+
+1. **Link** — call the module's `*_link()` function once to wire its function
+   pointers.
+2. **Set up** — fill in the struct configuration and point its buffers at
+   your own float arrays.
+3. **Create** — call `Create()` to validate the layout and prepare internal
+   state.
+4. **Initialize weights** — call `Init_Weights()` or, for repeatable results,
+   `Init_Weights_Seeded()`.
+5. **Train** — for each sample, run the four training steps in order. Repeat
+   over your data for as many epochs as needed.
+6. **Clean up** — call `Destroy()` when finished.
+
+---
+
+Author: Gino Francesco Bogo
