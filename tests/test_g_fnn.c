@@ -302,6 +302,107 @@ static int grad_check(const char              *label,
 }
 
 // -----------------------------------------------------------------------------
+// SECTION: RNG / Reproducibility
+// -----------------------------------------------------------------------------
+
+static void test_rng(void) {
+    uint32_t a[8], b[8];
+
+    g_random_seed(42u);
+    for (int i = 0; i < 8; ++i) {
+        a[i] = g_random_next();
+    }
+    g_random_seed(42u);
+    for (int i = 0; i < 8; ++i) {
+        b[i] = g_random_next();
+    }
+    CHECK(memcmp(a, b, sizeof(a)) == 0, "rng: same seed reproduces stream");
+
+    g_random_seed(0u);
+    for (int i = 0; i < 8; ++i) {
+        a[i] = g_random_next();
+    }
+    g_random_seed(1u);
+    for (int i = 0; i < 8; ++i) {
+        b[i] = g_random_next();
+    }
+    CHECK(memcmp(a, b, sizeof(a)) != 0, "rng: seed 0 differs from seed 1");
+
+    // seed 0 stream must not be degenerate
+    g_random_seed(0u);
+    uint32_t first = g_random_next();
+    int      same  = 0;
+    for (int i = 0; i < 1000; ++i) {
+        if (g_random_next() == first) {
+            same++;
+        }
+    }
+    CHECK(same < 100, "rng: seed 0 stream is not degenerate");
+
+    // range bounds + mean
+    g_random_seed(123u);
+    double    sum = 0.0;
+    int       inb = 1;
+    const int N   = 100000;
+    for (int i = 0; i < N; ++i) {
+        const float v = g_random_range(2.0f, 3.0f);
+        if (!((v >= 2.0f) && (v <= 3.0f))) {
+            inb = 0;
+        }
+        sum += v;
+    }
+    CHECK(inb, "rng: range values within [min,max]");
+    CHECK(fabs(sum / N - 2.5) < 0.01, "rng: range mean near midpoint");
+}
+
+static void test_seeded_init_reproducibility(void) {
+    const int               dims[] = {3, 4, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    Fixture                 fa, fb;
+    g_network_t             na, nb;
+
+    CHECK(fixture_build(&fa, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture A");
+    CHECK(fixture_build(&fb, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture B");
+
+    g_network_link(&na);
+    g_network_link(&nb);
+    CHECK(na.Create(&na, &fa.wrap) == true, "seeded: create A");
+    CHECK(nb.Create(&nb, &fb.wrap) == true, "seeded: create B");
+
+    na.Init_Weights_Seeded(&na, 0.25f, 123u);
+    nb.Init_Weights_Seeded(&nb, 0.25f, 123u);
+
+    int equal = 1;
+    for (int k = 0; k < 2; ++k) {
+        const int n = fa.pages[k].w.row * fa.pages[k].w.col;
+        if (memcmp(fa.st[k].w, fb.st[k].w, sizeof(float) * (size_t)n) != 0) {
+            equal = 0;
+        }
+    }
+    CHECK(equal, "seeded: same seed gives identical weights");
+
+    nb.Init_Weights_Seeded(&nb, 0.25f, 124u);
+    int differ = 0;
+    for (int k = 0; k < 2; ++k) {
+        const int n = fa.pages[k].w.row * fa.pages[k].w.col;
+        if (memcmp(fa.st[k].w, fb.st[k].w, sizeof(float) * (size_t)n) != 0) {
+            differ = 1;
+        }
+    }
+    CHECK(differ, "seeded: different seed gives different weights");
+
+    // legacy time-seeded path still runs
+    na.Init_Weights(&na, 0.0f);
+
+    na.Destroy(&na);
+    nb.Destroy(&nb);
+    fixture_free(&fa);
+    fixture_free(&fb);
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Validation / Safety
+// -----------------------------------------------------------------------------
 
 static void test_partial_layer_create(void) {
     Storage   s;
@@ -431,6 +532,78 @@ static void test_neuron_standalone_check(void) {
     neuron.Destroy(&neuron);
     storage_free(&s);
 }
+
+static void test_matrix_corruption_guard(void) {
+    const int               dims[] = {2, 3, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    Fixture                 f;
+    g_network_t             net;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "corrupt: fixture");
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap) == true, "corrupt: create");
+
+    f.pages[0].w.row = 0;   // simulate post-Create mutation
+    net.Step_Forward(&net); // must not crash (ASan verifies)
+
+    net.Destroy(&net);
+    fixture_free(&f);
+    CHECK(1, "corrupt: survived mutated page (see ASan)");
+}
+
+static void test_af_args_length_validation(void) {
+    Storage   s;
+    g_page_t  page;
+    g_layer_t layer;
+
+    // LEAKY_RELU: len must be >= 1
+    storage_alloc(&s, 2, 2, 0);
+    page_fill(&page, &s, 0, 2, 2, LEAKY_RELU, 0, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "af_args: LEAKY_RELU len=0 rejected");
+    storage_free(&s);
+
+    // ELU: len must be >= 1
+    storage_alloc(&s, 2, 2, 0);
+    page_fill(&page, &s, 0, 2, 2, ELU, 0, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "af_args: ELU len=0 rejected");
+    storage_free(&s);
+
+    // PRELU: len must equal y.len
+    storage_alloc(&s, 2, 3, 2); // y.len=3 but af_len=2
+    page_fill(&page, &s, 0, 2, 3, PRELU, 2, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0) == false, "af_args: PRELU len!=y.len rejected");
+    storage_free(&s);
+
+    // PRELU: correct len works
+    storage_alloc(&s, 2, 3, 3);
+    page_fill(&page, &s, 0, 2, 3, PRELU, 3, 0.01f);
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0), "af_args: PRELU correct len accepted");
+    layer.Destroy(&layer);
+    storage_free(&s);
+}
+
+static void test_pages_check_alias(void) {
+    const int               dims[] = {2, 3, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    Fixture                 f;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "pages_check: fixture");
+    CHECK(g_network_pages_check(&f.wrap) == true, "pages_check: valid chain accepted");
+
+    f.pages[1].z.ptr = f.pages[0].z.ptr; // non-consecutive-style buffer sharing
+    CHECK(g_network_pages_check(&f.wrap) == false, "pages_check: shared z buffer rejected");
+
+    fixture_free(&f);
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Activation Functions
+// -----------------------------------------------------------------------------
 
 static void test_softplus_extremes(void) {
     Storage    s;
@@ -562,6 +735,66 @@ static void test_init_rows_differ(void) {
     }
 }
 
+static void test_activation_extremes(void) {
+    const struct {
+        g_act_func_type_t af;
+        const char       *name;
+        float             z_max;
+        float             z_min;
+        float             y_at_zero;
+        float             deriv_at_zero;
+    } cases[] = {
+        {      TANH,    "tanh", 1.0f,   -1.0f, 0.0f,  1.0f},
+        {   SIGMOID, "sigmoid", 1.0f,    0.0f, 0.5f, 0.25f},
+        {     SWISH,   "swish", 0.0f, -0.278f, 0.0f,  0.5f}, // approx
+        {       ELU,     "elu", 1.0f,   -1.0f, 0.0f,  1.0f}, // alpha=1
+        {LEAKY_RELU,   "leaky", 1.0f,   -0.1f, 0.0f,  0.1f}, // alpha=0.1
+    };
+
+    for (int c = 0; c < 5; ++c) {
+        Storage    s;
+        g_page_t   page;
+        g_neuron_t neuron;
+
+        storage_alloc(&s, 1, 1, 1);
+        page_fill(&page, &s, 0, 1, 1, cases[c].af, 1, 0.01f);
+
+        if (cases[c].af == ELU || cases[c].af == LEAKY_RELU) {
+            s.af[0] = (cases[c].af == ELU) ? 1.0f : 0.1f;
+        }
+
+        g_neuron_link(&neuron);
+        CHECK(neuron.Create(&neuron, &page, 0), "extremes: create");
+
+        char label[64];
+
+        page.z.ptr[0] = cases[c].z_max;
+        neuron.Step_Forward_Y(&neuron);
+        snprintf(label, sizeof(label), "extremes: %s z=max finite", cases[c].name);
+        CHECK(isfinite(page.y.ptr[0]), label);
+
+        page.z.ptr[0] = cases[c].z_min;
+        neuron.Step_Forward_Y(&neuron);
+        snprintf(label, sizeof(label), "extremes: %s z=min finite", cases[c].name);
+        CHECK(isfinite(page.y.ptr[0]), label);
+
+        page.z.ptr[0] = 0.0f;
+        neuron.Step_Forward_Y(&neuron);
+        snprintf(label, sizeof(label), "extremes: %s z=0 value", cases[c].name);
+        CHECK(fabsf(page.y.ptr[0] - cases[c].y_at_zero) < 1e-4f, label);
+
+        snprintf(label, sizeof(label), "extremes: %s z=0 deriv", cases[c].name);
+        CHECK(fabsf(page.dy_dz.ptr[0] - cases[c].deriv_at_zero) < 1e-4f, label);
+
+        neuron.Destroy(&neuron);
+        storage_free(&s);
+    }
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Training Flow / Step Order
+// -----------------------------------------------------------------------------
+
 static void test_step_order(void) {
     const int               dims[]   = {2, 3, 2};
     const g_act_func_type_t acts[]   = {TANH, SIGMOID};
@@ -626,228 +859,88 @@ static void test_recreate_network(void) {
     fixture_free(&fb);
 }
 
-static void test_pages_check_alias(void) {
-    const int               dims[] = {2, 3, 2};
-    const g_act_func_type_t acts[] = {TANH, SIGMOID};
-    Fixture                 f;
-
-    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "pages_check: fixture");
-    CHECK(g_network_pages_check(&f.wrap) == true, "pages_check: valid chain accepted");
-
-    f.pages[1].z.ptr = f.pages[0].z.ptr; // non-consecutive-style buffer sharing
-    CHECK(g_network_pages_check(&f.wrap) == false, "pages_check: shared z buffer rejected");
-
-    fixture_free(&f);
-}
-
-static void test_matrix_corruption_guard(void) {
+static void test_multiple_forward_no_backward(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 f;
     g_network_t             net;
 
-    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "corrupt: fixture");
-
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "multi_fwd: fixture");
     g_network_link(&net);
-    CHECK(net.Create(&net, &f.wrap) == true, "corrupt: create");
+    CHECK(net.Create(&net, &f.wrap), "multi_fwd: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 3u);
 
-    f.pages[0].w.row = 0;   // simulate post-Create mutation
-    net.Step_Forward(&net); // must not crash (ASan verifies)
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
+
+    net.Step_Forward(&net);
+    float y1[2];
+    memcpy(y1, f.pages[1].y.ptr, sizeof(float) * 2);
+
+    net.Step_Forward(&net);
+    float y2[2];
+    memcpy(y2, f.pages[1].y.ptr, sizeof(float) * 2);
+
+    CHECK(memcmp(y1, y2, sizeof(float) * 2) == 0, "multi_fwd: repeated forward deterministic");
+    CHECK(net._is_safe && f.pages[0].y.ptr != NULL, "multi_fwd: state intact");
 
     net.Destroy(&net);
     fixture_free(&f);
-    CHECK(1, "corrupt: survived mutated page (see ASan)");
 }
 
-static void test_rng(void) {
-    uint32_t a[8], b[8];
-
-    g_random_seed(42u);
-    for (int i = 0; i < 8; ++i) {
-        a[i] = g_random_next();
-    }
-    g_random_seed(42u);
-    for (int i = 0; i < 8; ++i) {
-        b[i] = g_random_next();
-    }
-    CHECK(memcmp(a, b, sizeof(a)) == 0, "rng: same seed reproduces stream");
-
-    g_random_seed(0u);
-    for (int i = 0; i < 8; ++i) {
-        a[i] = g_random_next();
-    }
-    g_random_seed(1u);
-    for (int i = 0; i < 8; ++i) {
-        b[i] = g_random_next();
-    }
-    CHECK(memcmp(a, b, sizeof(a)) != 0, "rng: seed 0 differs from seed 1");
-
-    // seed 0 stream must not be degenerate
-    g_random_seed(0u);
-    uint32_t first = g_random_next();
-    int      same  = 0;
-    for (int i = 0; i < 1000; ++i) {
-        if (g_random_next() == first) {
-            same++;
-        }
-    }
-    CHECK(same < 100, "rng: seed 0 stream is not degenerate");
-
-    // range bounds + mean
-    g_random_seed(123u);
-    double    sum = 0.0;
-    int       inb = 1;
-    const int N   = 100000;
-    for (int i = 0; i < N; ++i) {
-        const float v = g_random_range(2.0f, 3.0f);
-        if (!((v >= 2.0f) && (v <= 3.0f))) {
-            inb = 0;
-        }
-        sum += v;
-    }
-    CHECK(inb, "rng: range values within [min,max]");
-    CHECK(fabs(sum / N - 2.5) < 0.01, "rng: range mean near midpoint");
-}
-
-static void test_seeded_init_reproducibility(void) {
-    const int               dims[] = {3, 4, 2};
-    const g_act_func_type_t acts[] = {TANH, SIGMOID};
-    Fixture                 fa, fb;
-    g_network_t             na, nb;
-
-    CHECK(fixture_build(&fa, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture A");
-    CHECK(fixture_build(&fb, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture B");
-
-    g_network_link(&na);
-    g_network_link(&nb);
-    CHECK(na.Create(&na, &fa.wrap) == true, "seeded: create A");
-    CHECK(nb.Create(&nb, &fb.wrap) == true, "seeded: create B");
-
-    na.Init_Weights_Seeded(&na, 0.25f, 123u);
-    nb.Init_Weights_Seeded(&nb, 0.25f, 123u);
-
-    int equal = 1;
-    for (int k = 0; k < 2; ++k) {
-        const int n = fa.pages[k].w.row * fa.pages[k].w.col;
-        if (memcmp(fa.st[k].w, fb.st[k].w, sizeof(float) * (size_t)n) != 0) {
-            equal = 0;
-        }
-    }
-    CHECK(equal, "seeded: same seed gives identical weights");
-
-    nb.Init_Weights_Seeded(&nb, 0.25f, 124u);
-    int differ = 0;
-    for (int k = 0; k < 2; ++k) {
-        const int n = fa.pages[k].w.row * fa.pages[k].w.col;
-        if (memcmp(fa.st[k].w, fb.st[k].w, sizeof(float) * (size_t)n) != 0) {
-            differ = 1;
-        }
-    }
-    CHECK(differ, "seeded: different seed gives different weights");
-
-    // legacy time-seeded path still runs
-    na.Init_Weights(&na, 0.0f);
-
-    na.Destroy(&na);
-    nb.Destroy(&nb);
-    fixture_free(&fa);
-    fixture_free(&fb);
-}
-
-static void test_prelu_beta_learning(void) {
-    const int               dims[]    = {2, 2, 1};
-    const g_act_func_type_t acts[]    = {PRELU, SIGMOID};
-    const int               af_lens[] = {2, 1};
+static void test_skip_step_adjust(void) {
+    const int               dims[] = {2, 2, 1};
+    const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
     g_network_t             net;
-    const float             target[] = {0.2f};
+    const float             target[] = {0.5f};
 
-    CHECK(fixture_build(&f, dims, 2, acts, af_lens, 0.01f) == 1, "prelu: fixture");
-
-    f.st[0].af[0] = 0.5f;
-    f.st[0].af[1] = 0.5f;
-
-    // page0 weights: all zero except biases -> z = [-1, +2]
-    f.st[0].w[0 * 3 + 2] = -1.0f;
-    f.st[0].w[1 * 3 + 2] = 2.0f;
-    // page1 weights: [1, 1 | 0]
-    f.st[1].w[0] = 1.0f;
-    f.st[1].w[1] = 1.0f;
-    f.st[1].w[2] = 0.0f;
-
-    f.pages[0].x.ptr[0] = 1.0f;
-    f.pages[0].x.ptr[1] = -1.0f;
-
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "skip_adj: fixture");
     g_network_link(&net);
-    CHECK(net.Create(&net, &f.wrap) == true, "prelu: create");
+    CHECK(net.Create(&net, &f.wrap), "skip_adj: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 8u);
 
-    f_vector_t tgt;
-    tgt.ptr = (float *)target;
-    tgt.len = 1;
+    f_vector_t tgt      = {(float *)target, 1};
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
 
+    // Full cycle: works
     net.Step_Forward(&net);
     net.Step_Errors(&net, &tgt);
     net.Step_Adjust(&net);
     net.Step_Backward(&net);
+    CHECK(f.pages[0].lr > 0.0f, "skip_adj: lr updated after full cycle");
 
-    CHECK(f.st[0].af[1] == 0.5f, "prelu: beta of positive-z neuron unchanged");
-    CHECK(f.st[0].af[0] != 0.5f, "prelu: beta of negative-z neuron learned");
+    // Skip Adjust: Backward must be no-op
+    float snap_w[2 * 3];
+    int   nw0 = f.pages[0].w.row * f.pages[0].w.col;
+    memcpy(snap_w, f.st[0].w, sizeof(float) * (size_t)nw0);
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    // Skip Step_Adjust
+    net.Step_Backward(&net);
+
+    int changed = 0;
+    for (int i = 0; i < nw0; ++i) {
+        if (fabsf(f.st[0].w[i] - snap_w[i]) > 1e-6f)
+            changed = 1;
+    }
+    CHECK(!changed, "skip_adj: Backward without Adjust is no-op");
+
+    // Next full cycle works
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+    CHECK(f.pages[0].lr > 0.0f, "skip_adj: subsequent cycle works");
 
     net.Destroy(&net);
     fixture_free(&f);
 }
 
-static void test_gradient_checks(void) {
-    {
-        const int               dims[] = {2, 3, 2};
-        const g_act_func_type_t acts[] = {TANH, SIGMOID};
-        const float             in[]   = {0.7f, -0.4f};
-        const float             tg[]   = {0.8f, 0.1f};
-        (void)grad_check("tanh->sigmoid", dims, 2, acts, NULL, in, tg);
-    }
-    {
-        const int               dims[] = {2, 3, 3};
-        const g_act_func_type_t acts[] = {TANH, SOFTMAX};
-        const int               afl[]  = {1, 2};
-        const float             in[]   = {0.7f, -0.4f};
-        const float             tg[]   = {0.2f, 0.5f, 0.3f};
-        (void)grad_check("tanh->softmax(out)", dims, 2, acts, afl, in, tg);
-    }
-    {
-        const int               dims[] = {2, 3, 2};
-        const g_act_func_type_t acts[] = {SOFTMAX, SIGMOID};
-        const int               afl[]  = {2, 1};
-        const float             in[]   = {0.7f, -0.4f};
-        const float             tg[]   = {0.8f, 0.1f};
-        (void)grad_check("softmax(hidden)->sigmoid", dims, 2, acts, afl, in, tg);
-    }
-
-    // every hidden activation -> sigmoid output
-    const g_act_func_type_t hidden_acts[] = {
-        LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH, SIGMOID, SOFTMAX};
-    const char *names[] = {
-        "LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID", "SOFTMAX"};
-
-    for (int a = 0; a < 12; ++a) {
-        const int               dims[] = {2, 4, 2};
-        const g_act_func_type_t acts[] = {hidden_acts[a], SIGMOID};
-        int                     afl[2] = {1, 1};
-
-        if (hidden_acts[a] == PRELU) {
-            afl[0] = 4;
-        } else if (hidden_acts[a] == SOFTMAX) {
-            afl[0] = 2;
-        }
-
-        const float in[] = {0.7f, -0.4f};
-        const float tg[] = {0.8f, 0.1f};
-
-        char label[64];
-        snprintf(label, sizeof(label), "%s(hidden)->sigmoid", names[a]);
-        (void)grad_check(label, dims, 2, acts, afl, in, tg);
-    }
-}
-
+// -----------------------------------------------------------------------------
+// SECTION: Loss Functions
 // -----------------------------------------------------------------------------
 
 static void test_cross_entropy_seed(void) {
@@ -903,6 +996,237 @@ static void test_cross_entropy_seed(void) {
     net.Destroy(&net);
     fixture_free(&f);
 }
+
+static void test_cross_entropy_mismatch(void) {
+    const int               dims[] = {2, 3, 2};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID}; // not SOFTMAX
+    Fixture                 f;
+    g_network_t             net;
+    const float             target[] = {0.8f, 0.1f};
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "ce_mismatch: fixture");
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "ce_mismatch: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 4u);
+    net.loss_type = LOSS_CROSS_ENTROPY;
+
+    f_vector_t tgt      = {(float *)target, 2};
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+
+    // Should still produce finite gradients (uses y - target)
+    CHECK(isfinite(f.pages[1].de_dy.ptr[0]) && isfinite(f.pages[1].de_dy.ptr[1]), "ce_mismatch: finite gradients with SIGMOID output");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_target_out_of_range(void) {
+    const int               dims[] = {2, 2, 1};
+    const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
+    Fixture                 f;
+    g_network_t             net;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "target_range: fixture");
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "target_range: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 6u);
+
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
+
+    // Negative target
+    float      tgt_neg[] = {-0.5f};
+    f_vector_t tgt       = {tgt_neg, 1};
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    CHECK(isfinite(f.pages[1].de_dy.ptr[0]), "target_range: negative target finite");
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    // Target > 1
+    float tgt_big[] = {2.0f};
+    tgt.ptr         = tgt_big;
+    net.Init_Weights_Seeded(&net, 0.0f, 6u);
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    CHECK(isfinite(f.pages[1].de_dy.ptr[0]), "target_range: >1 target finite");
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Gradient Correctness
+// -----------------------------------------------------------------------------
+
+static void test_gradient_checks(void) {
+    {
+        const int               dims[] = {2, 3, 2};
+        const g_act_func_type_t acts[] = {TANH, SIGMOID};
+        const float             in[]   = {0.7f, -0.4f};
+        const float             tg[]   = {0.8f, 0.1f};
+        (void)grad_check("tanh->sigmoid", dims, 2, acts, NULL, in, tg);
+    }
+    {
+        const int               dims[] = {2, 3, 3};
+        const g_act_func_type_t acts[] = {TANH, SOFTMAX};
+        const int               afl[]  = {1, 2};
+        const float             in[]   = {0.7f, -0.4f};
+        const float             tg[]   = {0.2f, 0.5f, 0.3f};
+        (void)grad_check("tanh->softmax(out)", dims, 2, acts, afl, in, tg);
+    }
+    {
+        const int               dims[] = {2, 3, 2};
+        const g_act_func_type_t acts[] = {SOFTMAX, SIGMOID};
+        const int               afl[]  = {2, 1};
+        const float             in[]   = {0.7f, -0.4f};
+        const float             tg[]   = {0.8f, 0.1f};
+        (void)grad_check("softmax(hidden)->sigmoid", dims, 2, acts, afl, in, tg);
+    }
+
+    // every hidden activation -> sigmoid output
+    const g_act_func_type_t hidden_acts[] = {
+        LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH, SIGMOID, SOFTMAX};
+    const char *names[] = {
+        "LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID", "SOFTMAX"};
+
+    for (int a = 0; a < 12; ++a) {
+        const int               dims[] = {2, 4, 2};
+        const g_act_func_type_t acts[] = {hidden_acts[a], SIGMOID};
+        int                     afl[2] = {1, 1};
+
+        if (hidden_acts[a] == PRELU) {
+            afl[0] = 4;
+        } else if (hidden_acts[a] == SOFTMAX) {
+            afl[0] = 2;
+        }
+
+        const float in[] = {0.7f, -0.4f};
+        const float tg[] = {0.8f, 0.1f};
+
+        char label[64];
+        snprintf(label, sizeof(label), "%s(hidden)->sigmoid", names[a]);
+        (void)grad_check(label, dims, 2, acts, afl, in, tg);
+    }
+}
+
+static void test_prelu_beta_learning(void) {
+    const int               dims[]    = {2, 2, 1};
+    const g_act_func_type_t acts[]    = {PRELU, SIGMOID};
+    const int               af_lens[] = {2, 1};
+    Fixture                 f;
+    g_network_t             net;
+    const float             target[] = {0.2f};
+
+    CHECK(fixture_build(&f, dims, 2, acts, af_lens, 0.01f) == 1, "prelu: fixture");
+
+    f.st[0].af[0] = 0.5f;
+    f.st[0].af[1] = 0.5f;
+
+    // page0 weights: all zero except biases -> z = [-1, +2]
+    f.st[0].w[0 * 3 + 2] = -1.0f;
+    f.st[0].w[1 * 3 + 2] = 2.0f;
+    // page1 weights: [1, 1 | 0]
+    f.st[1].w[0] = 1.0f;
+    f.st[1].w[1] = 1.0f;
+    f.st[1].w[2] = 0.0f;
+
+    f.pages[0].x.ptr[0] = 1.0f;
+    f.pages[0].x.ptr[1] = -1.0f;
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap) == true, "prelu: create");
+
+    f_vector_t tgt;
+    tgt.ptr = (float *)target;
+    tgt.len = 1;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    CHECK(f.st[0].af[1] == 0.5f, "prelu: beta of positive-z neuron unchanged");
+    CHECK(f.st[0].af[0] != 0.5f, "prelu: beta of negative-z neuron learned");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_deep_network_gradients(void) {
+    const int               dims[]    = {4, 8, 8, 4, 2};
+    const g_act_func_type_t acts[]    = {TANH, RELU, TANH, SOFTMAX};
+    int                     af_lens[] = {1, 1, 1, 2};
+    const float             in[]      = {0.5f, -0.3f, 0.7f, -0.1f};
+    const float             tg[]      = {0.2f, 0.8f};
+
+    int mismatches = grad_check("deep_4_layer", dims, 4, acts, af_lens, in, tg);
+    CHECK(mismatches == 0, "deep: gradient check passes");
+}
+
+static void test_large_network(void) {
+    const int               dims[]    = {16, 32, 32, 16, 8};
+    const g_act_func_type_t acts[]    = {RELU, RELU, RELU, SOFTMAX};
+    int                     af_lens[] = {1, 1, 1, 2};
+    const float             in[] = {1.0f, -1.0f, 0.5f, -0.5f, 0.2f, -0.2f, 0.1f, -0.1f, 0.9f, -0.9f, 0.3f, -0.3f, 0.7f, -0.7f, 0.4f, -0.4f};
+    const float             tg[] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+
+    int mismatches = grad_check("large_4_layer", dims, 4, acts, af_lens, in, tg);
+    CHECK(mismatches == 0, "large: gradient check passes");
+}
+
+static void test_softmax_hidden_gradient(void) {
+    const int               dims[]    = {2, 4, 2};
+    const int               L         = 2;
+    const g_act_func_type_t acts[]    = {SOFTMAX, SIGMOID};
+    int                     af_lens[] = {2, 1};
+    const float             in[]      = {0.7f, -0.4f};
+    const float             tg[]      = {0.8f, 0.1f};
+
+    int mismatches = grad_check("softmax_hidden->sigmoid", dims, L, acts, af_lens, in, tg);
+    CHECK(mismatches == 0, "softmax_hidden: gradient check passes");
+}
+
+static void test_chained_softmax(void) {
+    const int               dims[]    = {2, 3, 3, 2};
+    const g_act_func_type_t acts[]    = {SOFTMAX, SOFTMAX, SIGMOID};
+    int                     af_lens[] = {2, 2, 1};
+    const float             in[]      = {0.5f, -0.3f};
+    const float             tg[]      = {0.8f, 0.1f};
+
+    Fixture     f;
+    g_network_t net;
+
+    CHECK(fixture_build(&f, dims, 3, acts, af_lens, 0.01f), "chained_sm: fixture");
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "chained_sm: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 9u);
+
+    f_vector_t tgt = {(float *)tg, 2};
+    memcpy(f.pages[0].x.ptr, in, sizeof(in));
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    CHECK(isfinite(f.pages[0].lr), "chained_sm: lr stays finite");
+    CHECK(isfinite(f.pages[1].lr), "chained_sm: lr2 stays finite");
+    CHECK(isfinite(f.pages[2].lr), "chained_sm: lr3 stays finite");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Momentum / Learning Rate Scheduling
+// -----------------------------------------------------------------------------
 
 static void test_momentum_update(void) {
     Fixture     f;
@@ -982,6 +1306,100 @@ static void test_momentum_update(void) {
     net.Destroy(&net);
     fixture_free(&f);
 }
+
+static void test_lr_decay(void) {
+    Fixture     f;
+    g_network_t net;
+    const int   dims[] = {2, 3, 2};
+    const int   L      = 2;
+
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL test_lr_decay: fixture build\n");
+        return;
+    }
+
+    for (int k = 0; k < L; ++k) {
+        f.pages[k].lr_base = 0.01f;
+    }
+
+    g_network_link(&net);
+    net.lr_decay = 0.5f;
+    CHECK(net.Create(&net, &f.wrap), "network Create");
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+
+    const float in[] = {0.7f, -0.4f};
+    const float tg[] = {0.8f, 0.1f};
+    f_vector_t  tgt;
+    tgt.ptr = (float *)tg;
+    tgt.len = dims[L];
+
+    memcpy(f.pages[0].x.ptr, in, sizeof(float) * (size_t)dims[0]);
+
+    float lr0_before = f.pages[0].lr;
+    float lr0_after1, lr0_after2;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    lr0_after1 = f.pages[0].lr;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    lr0_after2 = f.pages[0].lr;
+
+    // first Step_Adjust: lr = lr_base * 1.0f (then layer heuristic adjusts slightly)
+    CHECK(fabsf(lr0_after1 - lr0_before) < 0.001f, "lr near base on first Step_Adjust");
+    // second Step_Adjust: lr = lr_base * 0.5f (decay visible)
+    CHECK(lr0_after2 < lr0_after1 - 0.001f, "lr decays after second Step_Adjust");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_extreme_learning_rates(void) {
+    const int               dims[] = {2, 2, 1};
+    const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
+    Fixture                 f;
+    g_network_t             net;
+    const float             target[] = {0.5f};
+
+    // Large learning rate: must not crash, weights change
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 1.0f), "extreme_lr: fixture large");
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "extreme_lr: create large");
+    net.Init_Weights_Seeded(&net, 0.0f, 2u);
+
+    float snap_w[2 * 3];
+    int   nw0 = f.pages[0].w.row * f.pages[0].w.col;
+    memcpy(snap_w, f.st[0].w, sizeof(float) * (size_t)nw0);
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
+
+    f_vector_t tgt = {(float *)target, 1};
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    int changed = 0;
+    for (int i = 0; i < nw0; ++i) {
+        if (fabsf(f.st[0].w[i] - snap_w[i]) > 1e-6f)
+            changed = 1;
+    }
+    CHECK(changed, "extreme_lr: large lr changes weights");
+    CHECK(isfinite(f.pages[0].lr) && f.pages[0].lr >= 0.0001f && f.pages[0].lr <= 0.1f, "extreme_lr: lr stays clamped");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Hot Weight Updates
+// -----------------------------------------------------------------------------
 
 static void test_hot_weight_update(void) {
     Fixture     f;
@@ -1081,82 +1499,238 @@ static void test_hot_weight_update(void) {
     fixture_free(&f);
 }
 
-static void test_lr_decay(void) {
-    Fixture     f;
-    g_network_t net;
-    const int   dims[] = {2, 3, 2};
-    const int   L      = 2;
+static void test_layer_get_set_weights(void) {
+    Storage   s;
+    g_page_t  page;
+    g_layer_t layer;
+    int       fan_in  = 3;
+    int       fan_out = 4;
 
-    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
-    int                     af_lens[] = {1, 2};
+    storage_alloc(&s, fan_in, fan_out, 1);
+    page_fill(&page, &s, 0, fan_in, fan_out, TANH, 1, 0.01f);
 
-    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
-        printf("FAIL test_lr_decay: fixture build\n");
-        return;
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0), "layer hot: create");
+
+    const int count = fan_out * (fan_in + 1);
+    float    *src   = alloc_f(count);
+    float    *dst   = alloc_f(count);
+    float    *snap  = alloc_f(count);
+
+    for (int i = 0; i < count; ++i) {
+        src[i] = 0.25f * (float)(i + 1);
     }
 
-    for (int k = 0; k < L; ++k) {
-        f.pages[k].lr_base = 0.01f;
-    }
+    CHECK(g_layer_set_weights(&layer, src, count), "layer hot: set");
+    CHECK(memcmp(s.w, src, sizeof(float) * (size_t)count) == 0, "layer hot: weights set");
 
+    CHECK(g_layer_get_weights(&layer, dst, count), "layer hot: get");
+    CHECK(memcmp(dst, src, sizeof(float) * (size_t)count) == 0, "layer hot: get round trip");
+
+    // velocity cleared
+    page.velocity.ptr[0] = 0.5f;
+    CHECK(g_layer_set_weights(&layer, src, count), "layer hot: set clears velocity");
+    CHECK(page.velocity.ptr[0] == 0.0f, "layer hot: velocity cleared");
+
+    // Save original weights for later failure test
+    memcpy(snap, s.w, sizeof(float) * (size_t)count);
+
+    // invalid arguments
+    CHECK(!g_layer_set_weights(&layer, NULL, count), "layer hot: NULL src rejected");
+    CHECK(!g_layer_set_weights(&layer, src, count - 1), "layer hot: wrong count rejected");
+    CHECK(!g_layer_get_weights(&layer, NULL, count), "layer hot: NULL dst rejected");
+    CHECK(!g_layer_get_weights(&layer, dst, count - 1), "layer hot: get wrong count rejected");
+
+    src[count - 1] = NAN;
+    CHECK(!g_layer_set_weights(&layer, src, count), "layer hot: non-finite rejected");
+    CHECK(memcmp(s.w, snap, sizeof(float) * (size_t)count) == 0, "layer hot: weights unchanged on failure");
+
+    free(src);
+    free(dst);
+    free(snap);
+
+    layer.Destroy(&layer);
+    storage_free(&s);
+}
+
+// -----------------------------------------------------------------------------
+// SECTION: Edge Cases / Robustness
+// -----------------------------------------------------------------------------
+
+static void test_velocity_mismatch(void) {
+    Storage   s;
+    g_page_t  page;
+    g_layer_t layer;
+    int       fan_in  = 2;
+    int       fan_out = 3;
+
+    storage_alloc(&s, fan_in, fan_out, 1);
+    page_fill(&page, &s, 0, fan_in, fan_out, TANH, 1, 0.01f);
+
+    g_layer_link(&layer);
+    CHECK(layer.Create(&layer, &page, 0), "vel_mismatch: create");
+
+    // Corrupt velocity: smaller than expected
+    free(page.velocity.ptr);
+    page.velocity.ptr = alloc_f(fan_out * fan_in); // missing bias column
+    page.velocity.row = fan_out;
+    page.velocity.col = fan_in;
+
+    layer.Init_Weights(&layer, 0.0f); // should not crash
+
+    // Step_Backward must not crash even with corrupted velocity
+    f_vector_t tgt = {alloc_f(fan_out), fan_out};
+    tgt.ptr[0]     = 0.5f;
+    tgt.ptr[1]     = 0.3f;
+    tgt.ptr[2]     = 0.2f;
+
+    page.x.ptr[0] = 0.5f;
+    page.x.ptr[1] = -0.5f;
+
+    layer.Step_Forward(&layer);
+    page.de_dy.ptr[0] = tgt.ptr[0] - page.y.ptr[0];
+    page.de_dy.ptr[1] = tgt.ptr[1] - page.y.ptr[1];
+    page.de_dy.ptr[2] = tgt.ptr[2] - page.y.ptr[2];
+    layer.Step_Errors(&layer, NULL); // last layer: seed from target
+    layer.Step_Adjust(&layer);
+    layer.Step_Backward(&layer); // must not crash
+
+    free(tgt.ptr);
+    layer.Destroy(&layer);
+    storage_free(&s);
+}
+
+static void test_nan_inf_propagation(void) {
+    const int               dims[] = {2, 2, 1};
+    const g_act_func_type_t acts[] = {LINEAR, LINEAR}; // Linear output so Inf propagates
+    Fixture                 f;
+    g_network_t             net;
+    const float             target[] = {0.5f};
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "nan_inf: fixture");
     g_network_link(&net);
-    net.lr_decay = 0.5f;
-    CHECK(net.Create(&net, &f.wrap), "network Create");
-    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+    CHECK(net.Create(&net, &f.wrap), "nan_inf: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 5u);
 
-    const float in[] = {0.7f, -0.4f};
-    const float tg[] = {0.8f, 0.1f};
-    f_vector_t  tgt;
-    tgt.ptr = (float *)tg;
-    tgt.len = dims[L];
+    f_vector_t tgt      = {(float *)target, 1};
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
 
-    memcpy(f.pages[0].x.ptr, in, sizeof(float) * (size_t)dims[0]);
+    // Inject NaN into weight
+    f.st[0].w[0] = NAN;
+    net.Step_Forward(&net);
+    CHECK(!isfinite(f.pages[1].y.ptr[0]), "nan_inf: NaN propagates to output");
 
-    float lr0_before = f.pages[0].lr;
-    float lr0_after1, lr0_after2;
+    // Restore, inject Inf in output layer bias (directly adds to output)
+    net.Init_Weights_Seeded(&net, 0.0f, 5u);
+    // f.pages[1] is output layer with 1 neuron, 2 inputs + bias = 3 weights
+    // bias is at index 2 (last column)
+    f.st[1].w[2] = INFINITY;
+    net.Step_Forward(&net);
+    CHECK(!isfinite(f.pages[1].y.ptr[0]), "nan_inf: Inf propagates to output");
 
+    // Restore, normal operation still works
+    net.Init_Weights_Seeded(&net, 0.0f, 5u);
     net.Step_Forward(&net);
     net.Step_Errors(&net, &tgt);
     net.Step_Adjust(&net);
-    lr0_after1 = f.pages[0].lr;
-
-    net.Step_Forward(&net);
-    net.Step_Errors(&net, &tgt);
-    net.Step_Adjust(&net);
-    lr0_after2 = f.pages[0].lr;
-
-    // first Step_Adjust: lr = lr_base * 1.0f (then layer heuristic adjusts slightly)
-    CHECK(fabsf(lr0_after1 - lr0_before) < 0.001f, "lr near base on first Step_Adjust");
-    // second Step_Adjust: lr = lr_base * 0.5f (decay visible)
-    CHECK(lr0_after2 < lr0_after1 - 0.001f, "lr decays after second Step_Adjust");
+    net.Step_Backward(&net);
+    CHECK(isfinite(f.pages[0].lr), "nan_inf: lr stays finite after normal step");
 
     net.Destroy(&net);
     fixture_free(&f);
 }
 
+static void test_minimal_network(void) {
+    const int               dims[] = {2, 1, 1};
+    const g_act_func_type_t acts[] = {TANH, SIGMOID};
+    const float             in[]   = {0.5f, -0.5f};
+    const float             tg[]   = {0.8f};
+
+    Fixture     f;
+    g_network_t net;
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "minimal: fixture");
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "minimal: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 7u);
+
+    f_vector_t tgt = {(float *)tg, 1};
+    memcpy(f.pages[0].x.ptr, in, sizeof(in));
+
+    net.Step_Forward(&net);
+    CHECK(f.pages[1].y.len == 1, "minimal: output size 1");
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+    CHECK(fabsf(f.pages[1].y.ptr[0] - tg[0]) < 1.0f, "minimal: output bounded");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+// -----------------------------------------------------------------------------
+// Main
+// -----------------------------------------------------------------------------
+
 int main(void) {
+    // RNG / Reproducibility
+    test_rng();
+    test_seeded_init_reproducibility();
+
+    // Validation / Safety
     test_partial_layer_create();
     test_partial_network_create();
     test_softmax_args_validation();
     test_page_validation();
     test_neuron_standalone_check();
+    test_matrix_corruption_guard();
+    test_af_args_length_validation();
+    test_pages_check_alias();
+
+    // Activation Functions
     test_softplus_extremes();
     test_gelu_hard_swish();
     test_init_rows_differ();
+    test_activation_extremes();
+
+    // Training Flow / Step Order
     test_step_order();
     test_recreate_network();
-    test_pages_check_alias();
-    test_matrix_corruption_guard();
-    test_rng();
-    test_seeded_init_reproducibility();
-    test_prelu_beta_learning();
-    test_gradient_checks();
+    test_multiple_forward_no_backward();
+    test_skip_step_adjust();
+
+    // Loss Functions
     test_cross_entropy_seed();
+    test_cross_entropy_mismatch();
+    test_target_out_of_range();
+
+    // Gradient Correctness
+    test_gradient_checks();
+    test_prelu_beta_learning();
+    test_deep_network_gradients();
+    test_large_network();
+    test_softmax_hidden_gradient();
+    test_chained_softmax();
+
+    // Momentum / Learning Rate Scheduling
     test_momentum_update();
-    test_hot_weight_update();
     test_lr_decay();
+    test_extreme_learning_rates();
+
+    // Hot Weight Updates
+    test_hot_weight_update();
+    test_layer_get_set_weights();
+
+    // Edge Cases / Robustness
+    test_velocity_mismatch();
+    test_nan_inf_propagation();
+    test_minimal_network();
 
     printf("\n%d checks, %d failures\n", g_checks, g_failures);
 
     return g_failures ? 1 : 0;
 }
+
+// -----------------------------------------------------------------------------
+// End of File
