@@ -10,8 +10,10 @@
 #include "g_layer.h"
 
 #include <assert.h> // assert
+#include <limits.h> // INT_MAX
 #include <math.h>   // expf, fmaxf, fminf, sqrtf
 #include <stdlib.h> // NULL, calloc, free
+#include <string.h> // memcpy
 
 #include "g_random.h" // g_random_range
 
@@ -80,6 +82,62 @@ static void _xavier_uniform_init(float *weights, int fan_in, int fan_out, float 
     }
 
     weights[fan_in] = bias;
+}
+
+/**
+ * @brief Check whether a layer is at a sample boundary.
+ *
+ * @param[in] self  Layer to test; may be NULL.
+ * @return true if the layer is safe and all step-order flags are clear.
+ */
+static bool _layer_update_safe(const g_layer_t *self) {
+    bool rvalue = (self != NULL) && self->_is_safe && (self->page != NULL);
+
+    if (rvalue) {
+        rvalue = !self->_fwd_done && !self->_err_done && !self->_adj_done;
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Return this layer's expected weight count.
+ *
+ * @param[in] self  Layer to inspect; may be NULL.
+ * @return @c w.row * w.col, or 0 if the layer or weight dimensions are invalid.
+ */
+static int _layer_weights_count(const g_layer_t *self) {
+    int rvalue = 0;
+
+    if ((self != NULL) && self->_is_safe && (self->page != NULL) && //
+        (self->page->w.ptr != NULL) && (self->page->w.row > 0) &&   //
+        (self->page->w.col > 0)) {
+        const int row = self->page->w.row;
+        const int col = self->page->w.col;
+
+        if (row <= (INT_MAX / col)) {
+            rvalue = row * col;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check that every value in a float buffer is finite.
+ *
+ * @param[in] src    Buffer to inspect.
+ * @param[in] count  Number of floats in @p src (must be > 0).
+ * @return true if @p src is non-NULL, @p count > 0 and all values are finite.
+ */
+static bool _all_finite(const float *src, int count) {
+    bool rvalue = (src != NULL) && (count > 0);
+
+    for (int i = 0; rvalue && (i < count); ++i) {
+        rvalue = isfinite(src[i]);
+    }
+
+    return rvalue;
 }
 
 // -----------------------------------------------------------------------------
@@ -692,6 +750,74 @@ bool g_layer_page_check(g_page_t *page, int l_id) {
             rvalue = rvalue && (page->af_args.ptr != page->y.ptr);
             rvalue = rvalue && (page->af_args.ptr != page->dy_dz.ptr);
             rvalue = rvalue && (page->af_args.ptr != page->de_dy.ptr);
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Copy this layer's weights into @p dst.
+ *
+ * Copies @c page->w row-major, with the bias in the last column of each row.
+ * Allowed mid-sample; requires a safe layer with a valid weight buffer.
+ *
+ * @param[in]  self   Safe layer.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal w.row * w.col.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe layer.
+ */
+bool g_layer_get_weights(const g_layer_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
+
+    if (rvalue) {
+        const int expected = _layer_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected);
+
+        if (rvalue) {
+            memcpy(dst, self->page->w.ptr, (size_t)count * sizeof(float));
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace this layer's weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary (all step-order flags
+ * clear). Validates @p src (non-NULL, exact count, all finite values) before
+ * copying into @c page->w. On success clears the momentum velocity buffer.
+ * On failure no weights are modified.
+ *
+ * @param[in,out] self   Layer to update.
+ * @param[in]     src    Source weights (same layout as g_layer_get_weights).
+ * @param[in]     count  Source length in floats; must equal w.row * w.col.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+bool g_layer_set_weights(g_layer_t *self, const float *src, int count) {
+    bool rvalue = _layer_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = _layer_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        memcpy(self->page->w.ptr, src, (size_t)count * sizeof(float));
+
+        float *velocity = self->page->velocity.ptr;
+
+        if (velocity != NULL) {
+            const int v_len = self->page->velocity.row * self->page->velocity.col;
+
+            for (int i = 0; i < v_len; ++i) {
+                velocity[i] = 0.0f;
+            }
         }
     }
 

@@ -9,8 +9,10 @@
 
 #include "g_conv.h"
 
-#include <math.h>   // fabsf, fisfinite, fmaxf, fminf, sqrtf
+#include <limits.h> // INT_MAX
+#include <math.h>   // fabsf, isfinite, fmaxf, fminf, sqrtf
 #include <stddef.h> // NULL
+#include <string.h> // memcpy
 
 #include "g_neuron.h" // g_activation_resolve
 #include "g_random.h" // g_random_range
@@ -192,6 +194,54 @@ static void _apply_activation(g_conv_t *self) {
     for (int i = 0; i < n; ++i) {
         page.af_call(&page, i);
     }
+}
+
+/**
+ * @brief Check whether a convolution layer is at a sample boundary.
+ *
+ * @param[in] self  Layer to test; may be NULL.
+ * @return true if the layer is safe and all step-order flags are clear.
+ */
+static bool _conv_update_safe(const g_conv_t *self) {
+    return (self != NULL) && self->_is_safe && //
+           !self->_fwd_done && !self->_err_done && !self->_adj_done;
+}
+
+/**
+ * @brief Return this layer's expected parameter count (@c w followed by @c b).
+ *
+ * @param[in] self  Layer to inspect; may be NULL.
+ * @return @c w.len + @c b.len, or 0 if buffers/lengths are invalid or the sum
+ *         would overflow @c int.
+ */
+static int _conv_weights_count(const g_conv_t *self) {
+    int rvalue = 0;
+
+    if ((self != NULL) && self->_is_safe && (self->w.ptr != NULL) && //
+        (self->b.ptr != NULL) && (self->w.len > 0) && (self->b.len > 0)) {
+        if (self->w.len <= (INT_MAX - self->b.len)) {
+            rvalue = self->w.len + self->b.len;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check that every value in a float buffer is finite.
+ *
+ * @param[in] src    Buffer to inspect.
+ * @param[in] count  Number of floats in @p src (must be > 0).
+ * @return true if @p src is non-NULL, @p count > 0 and all values are finite.
+ */
+static bool _all_finite(const float *src, int count) {
+    bool rvalue = (src != NULL) && (count > 0);
+
+    for (int i = 0; rvalue && (i < count); ++i) {
+        rvalue = isfinite(src[i]);
+    }
+
+    return rvalue;
 }
 
 // -----------------------------------------------------------------------------
@@ -648,6 +698,65 @@ bool g_conv_check(const g_conv_t *self) {
         }
 
         rvalue = _no_alias(ptrs, n);
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Copy this convolution layer's weights and biases into @p dst.
+ *
+ * Layout: @c w flattened as W[o][i][ky][kx] followed by @c b (out_c entries).
+ * Allowed mid-sample; requires a safe layer with valid parameter buffers.
+ *
+ * @param[in]  self   Safe convolution layer.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal w.len + b.len.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe layer.
+ */
+bool g_conv_get_weights(const g_conv_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
+
+    if (rvalue) {
+        const int expected = _conv_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected);
+
+        if (rvalue) {
+            memcpy(dst, self->w.ptr, (size_t)self->w.len * sizeof(float));
+            memcpy(dst + self->w.len, self->b.ptr, (size_t)self->b.len * sizeof(float));
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace this convolution layer's weights and biases in place.
+ *
+ * Hot weight update: accepted only at a sample boundary (all step-order flags
+ * clear). Validates @p src (non-NULL, exact count, all finite values) before
+ * copying. On failure no weights are modified.
+ *
+ * @param[in,out] self   Convolution layer to update.
+ * @param[in]     src    Source buffer (same layout as g_conv_get_weights).
+ * @param[in]     count  Source length in floats; must equal w.len + b.len.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+bool g_conv_set_weights(g_conv_t *self, const float *src, int count) {
+    bool rvalue = _conv_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = _conv_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        memcpy(self->w.ptr, src, (size_t)self->w.len * sizeof(float));
+        memcpy(self->b.ptr, src + self->w.len, (size_t)self->b.len * sizeof(float));
     }
 
     return rvalue;

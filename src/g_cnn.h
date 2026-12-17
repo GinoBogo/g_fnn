@@ -36,6 +36,8 @@
  * - Init_Weights_Seeded initializes the dense head first (which seeds the
  *   global generator), then each convolution stage in order, so a given
  *   seed/layout always produces the same initialization.
+ * - Hot weight updates use g_cnn_get_weights()/g_cnn_set_weights(); set is
+ *   accepted only at a sample boundary and validates size and finite values.
  */
 
 // -----------------------------------------------------------------------------
@@ -116,6 +118,39 @@ typedef struct g_cnn_t {
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
  */
 extern void g_cnn_link(g_cnn_t *self);
+
+/**
+ * @brief Copy all CNN weights into @p dst.
+ *
+ * Layout: convolution stages in stage order (each @c w then @c b), then the
+ * dense head layers in order (row-major, bias in the last column). Pool stages
+ * contribute no values. Allowed mid-sample; requires a safe runner.
+ *
+ * @param[in]  self   Safe CNN runner.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal the total
+ *                    weight count.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe runner/stages/dense head.
+ */
+extern bool g_cnn_get_weights(const g_cnn_t *self, float *dst, int count);
+
+/**
+ * @brief Replace all CNN weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary. Validates the whole
+ * source buffer (exact count, all finite values) before copying into
+ * convolution stages and dense head. On success clears dense head layer
+ * momentum velocity buffers. On failure no weights are modified.
+ *
+ * @param[in,out] self   CNN runner to update.
+ * @param[in]     src    Source weights (same layout as g_cnn_get_weights).
+ * @param[in]     count  Source length in floats; must equal the total weight
+ *                       count.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+extern bool g_cnn_set_weights(g_cnn_t *self, const float *src, int count);
 
 #endif // G_CNN_H
 

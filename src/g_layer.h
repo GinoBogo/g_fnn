@@ -28,6 +28,9 @@
  * - For SOFTMAX pages, page->af_args is layer-owned scratch:
  *     af_args.ptr[0] = sum of exp(z - max), af_args.ptr[1] = max(z), len >= 2.
  * - The bias of neuron j is the last column of its weight row: W[j][fan_in].
+ * - Hot weight updates use g_layer_get_weights()/g_layer_set_weights(); set
+ *   is accepted only at a sample boundary, validates size and finite values,
+ *   and clears the momentum velocity buffer on success.
  */
 
 // -----------------------------------------------------------------------------
@@ -113,6 +116,36 @@ extern void g_layer_link(g_layer_t *self);
  * @return true if and only if every invariant holds.
  */
 extern bool g_layer_page_check(g_page_t *page, int l_id);
+
+/**
+ * @brief Copy this layer's weights into @p dst.
+ *
+ * Copies @c page->w row-major, with the bias in the last column of each row.
+ * Allowed mid-sample; requires a safe layer with a valid weight buffer.
+ *
+ * @param[in]  self   Safe layer.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal w.row * w.col.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe layer.
+ */
+extern bool g_layer_get_weights(const g_layer_t *self, float *dst, int count);
+
+/**
+ * @brief Replace this layer's weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary (all step-order flags
+ * clear). Validates @p src (non-NULL, exact count, all finite values) before
+ * copying into @c page->w. On success clears the momentum velocity buffer.
+ * On failure no weights are modified.
+ *
+ * @param[in,out] self   Layer to update.
+ * @param[in]     src    Source weights (same layout as g_layer_get_weights).
+ * @param[in]     count  Source length in floats; must equal w.row * w.col.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+extern bool g_layer_set_weights(g_layer_t *self, const float *src, int count);
 
 #endif // G_LAYER_H
 

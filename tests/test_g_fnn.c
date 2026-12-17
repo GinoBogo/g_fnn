@@ -823,8 +823,10 @@ static void test_gradient_checks(void) {
     }
 
     // every hidden activation -> sigmoid output
-    const g_act_func_type_t hidden_acts[] = {LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH, SIGMOID, SOFTMAX};
-    const char             *names[] = {"LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID", "SOFTMAX"};
+    const g_act_func_type_t hidden_acts[] = {
+        LINEAR, TANH, RELU, LEAKY_RELU, PRELU, SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH, SIGMOID, SOFTMAX};
+    const char *names[] = {
+        "LINEAR", "TANH", "RELU", "LEAKY_RELU", "PRELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID", "SOFTMAX"};
 
     for (int a = 0; a < 12; ++a) {
         const int               dims[] = {2, 4, 2};
@@ -854,7 +856,7 @@ static void test_cross_entropy_seed(void) {
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
-    const g_act_func_type_t acts[] = {LINEAR, SOFTMAX};
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
 
     if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
@@ -866,9 +868,9 @@ static void test_cross_entropy_seed(void) {
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
-    const float in[]   = {0.7f, -0.4f};
-    const float tg[]   = {0.8f, 0.1f};
-    f_vector_t tgt;
+    const float in[] = {0.7f, -0.4f};
+    const float tg[] = {0.8f, 0.1f};
+    f_vector_t  tgt;
     tgt.ptr = (float *)tg;
     tgt.len = dims[L];
 
@@ -908,7 +910,7 @@ static void test_momentum_update(void) {
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
-    const g_act_func_type_t acts[] = {LINEAR, SOFTMAX};
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
 
     if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
@@ -926,16 +928,16 @@ static void test_momentum_update(void) {
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
-    const float in[]   = {0.7f, -0.4f};
-    const float tg[]   = {0.8f, 0.1f};
-    f_vector_t tgt;
+    const float in[] = {0.7f, -0.4f};
+    const float tg[] = {0.8f, 0.1f};
+    f_vector_t  tgt;
     tgt.ptr = (float *)tg;
     tgt.len = dims[L];
 
     memcpy(f.pages[0].x.ptr, in, sizeof(float) * (size_t)dims[0]);
 
     // snapshot weights before
-    float snap_w[3 * 3]; // layer 0: 3 rows x 3 cols
+    float snap_w[3 * 3];  // layer 0: 3 rows x 3 cols
     float snap_w2[2 * 4]; // layer 1: 2 rows x 4 cols
     int   nw0 = f.pages[0].w.row * f.pages[0].w.col;
     int   nw1 = f.pages[1].w.row * f.pages[1].w.col;
@@ -981,13 +983,111 @@ static void test_momentum_update(void) {
     fixture_free(&f);
 }
 
+static void test_hot_weight_update(void) {
+    Fixture     f;
+    g_network_t net;
+    const int   dims[] = {2, 3, 2};
+    const int   L      = 2;
+
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL test_hot_weight_update: fixture build\n");
+        return;
+    }
+
+    const int n0    = f.pages[0].w.row * f.pages[0].w.col;
+    const int n1    = f.pages[1].w.row * f.pages[1].w.col;
+    const int total = n0 + n1;
+
+    CHECK(n0 == 9 && n1 == 8 && total == 17, "hot: expected fixture sizes");
+
+    g_network_link(&net);
+    CHECK(net.Create(&net, &f.wrap), "hot: network Create");
+
+    float src[17];
+    float dst[17];
+    float snap[17];
+
+    for (int i = 0; i < total; ++i) {
+        src[i] = 0.125f * (float)(i + 1);
+    }
+
+    CHECK(g_network_set_weights(&net, src, total), "hot: network set");
+    CHECK(memcmp(f.st[0].w, src, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 weights set");
+    CHECK(memcmp(f.st[1].w, src + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 weights set");
+
+    CHECK(g_network_get_weights(&net, dst, total), "hot: network get");
+    CHECK(memcmp(dst, src, sizeof(float) * (size_t)total) == 0, "hot: network get round trip");
+
+    CHECK(g_network_get_layer_weights(&net, 1, dst, n1), "hot: per-layer get");
+    CHECK(memcmp(dst, src + n0, sizeof(float) * (size_t)n1) == 0, "hot: per-layer get round trip");
+
+    // Momentum velocity is cleared by a successful network update.
+    f.pages[0].velocity.ptr[0] = 0.5f;
+    f.pages[1].velocity.ptr[0] = 0.5f;
+    CHECK(g_network_set_weights(&net, src, total), "hot: network set clears momentum");
+    CHECK(f.pages[0].velocity.ptr[0] == 0.0f && f.pages[1].velocity.ptr[0] == 0.0f, "hot: all velocities cleared");
+
+    // Per-layer update clears only the target layer's velocity.
+    f.pages[0].velocity.ptr[0] = 0.5f;
+    f.pages[1].velocity.ptr[0] = 0.5f;
+
+    float one[8];
+    for (int i = 0; i < n1; ++i) {
+        one[i] = -0.25f * (float)(i + 1);
+    }
+
+    CHECK(g_network_set_layer_weights(&net, 1, one, n1), "hot: per-layer set");
+    CHECK(memcmp(f.st[1].w, one, sizeof(float) * (size_t)n1) == 0, "hot: per-layer weights set");
+    CHECK(f.pages[0].velocity.ptr[0] == 0.5f, "hot: other layer velocity preserved");
+    CHECK(f.pages[1].velocity.ptr[0] == 0.0f, "hot: target layer velocity cleared");
+
+    // Invalid arguments and non-finite source are rejected without writes.
+    memcpy(snap, f.st[0].w, sizeof(float) * (size_t)n0);
+    memcpy(snap + n0, f.st[1].w, sizeof(float) * (size_t)n1);
+
+    CHECK(!g_network_set_weights(&net, NULL, total), "hot: NULL source rejected");
+    CHECK(!g_network_set_weights(&net, src, total - 1), "hot: wrong count rejected");
+    CHECK(!g_network_get_weights(&net, NULL, total), "hot: NULL destination rejected");
+    CHECK(!g_network_get_weights(&net, dst, total - 1), "hot: get wrong count rejected");
+    CHECK(!g_network_get_layer_weights(&net, -1, dst, n0), "hot: negative layer index rejected");
+    CHECK(!g_network_get_layer_weights(&net, L, dst, n0), "hot: high layer index rejected");
+    CHECK(!g_network_set_layer_weights(&net, L, src, n0), "hot: set high layer index rejected");
+
+    src[total - 1] = NAN;
+    CHECK(!g_network_set_weights(&net, src, total), "hot: non-finite source rejected");
+    CHECK(memcmp(f.st[0].w, snap, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 unchanged on failure");
+    CHECK(memcmp(f.st[1].w, snap + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 unchanged on failure");
+    src[total - 1] = 0.125f * (float)total;
+
+    // Updates are rejected mid-sample; reads still work.
+    CHECK(g_network_set_weights(&net, src, total), "hot: restore weights before forward");
+    memcpy(snap, f.st[0].w, sizeof(float) * (size_t)n0);
+    memcpy(snap + n0, f.st[1].w, sizeof(float) * (size_t)n1);
+
+    net.Step_Forward(&net);
+
+    CHECK(!g_network_set_weights(&net, src, total), "hot: network set rejected mid-sample");
+    CHECK(!g_network_set_layer_weights(&net, 0, src, n0), "hot: per-layer set rejected mid-sample");
+    CHECK(g_network_get_weights(&net, dst, total), "hot: network get allowed mid-sample");
+
+    CHECK(memcmp(f.st[0].w, snap, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 unchanged mid-sample");
+    CHECK(memcmp(f.st[1].w, snap + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 unchanged mid-sample");
+    CHECK(memcmp(dst, snap, sizeof(float) * (size_t)total) == 0, "hot: mid-sample get returns current weights");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
 static void test_lr_decay(void) {
     Fixture     f;
     g_network_t net;
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
-    const g_act_func_type_t acts[] = {LINEAR, SOFTMAX};
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
 
     if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
@@ -1004,9 +1104,9 @@ static void test_lr_decay(void) {
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
-    const float in[]   = {0.7f, -0.4f};
-    const float tg[]   = {0.8f, 0.1f};
-    f_vector_t tgt;
+    const float in[] = {0.7f, -0.4f};
+    const float tg[] = {0.8f, 0.1f};
+    f_vector_t  tgt;
     tgt.ptr = (float *)tg;
     tgt.len = dims[L];
 
@@ -1053,6 +1153,7 @@ int main(void) {
     test_gradient_checks();
     test_cross_entropy_seed();
     test_momentum_update();
+    test_hot_weight_update();
     test_lr_decay();
 
     printf("\n%d checks, %d failures\n", g_checks, g_failures);

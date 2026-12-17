@@ -10,7 +10,10 @@
 #include "g_network.h"
 
 #include <assert.h> // assert
+#include <limits.h> // INT_MAX
+#include <math.h>   // isfinite
 #include <stdlib.h> // NULL, calloc, free
+#include <string.h> // memcpy
 #include <time.h>   // time
 
 #include "g_random.h" // g_random_seed
@@ -35,6 +38,89 @@ static void _unsafe_reset(g_network_t *self) {
 
     // intrinsic
     self->_is_safe = false;
+}
+
+/**
+ * @brief Check whether a network is at a sample boundary.
+ *
+ * @param[in] self  Network to test; may be NULL.
+ * @return true if the network and every layer are safe and every layer's
+ *         step-order flags are clear.
+ */
+static bool _network_update_safe(const g_network_t *self) {
+    bool rvalue = (self != NULL) && self->_is_safe && //
+                  (self->layers.ptr != NULL) && (self->layers.len > 0);
+
+    for (int k = 0; rvalue && (k < self->layers.len); ++k) {
+        const g_layer_t *layer = &self->layers.ptr[k];
+
+        rvalue = layer->_is_safe && (layer->page != NULL) && //
+                 !layer->_fwd_done && !layer->_err_done && !layer->_adj_done;
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Return the total number of weights in a network.
+ *
+ * @param[in] self  Network to inspect; may be NULL.
+ * @return Sum of all layer @c w.row * w.col, or 0 if any layer is invalid or
+ *         the total would overflow @c int.
+ */
+static int _network_weights_count(const g_network_t *self) {
+    int  rvalue = 0;
+    bool valid  = (self != NULL) && self->_is_safe && //
+                  (self->layers.ptr != NULL) && (self->layers.len > 0);
+    int  total  = 0;
+
+    for (int k = 0; valid && (k < self->layers.len); ++k) {
+        const g_layer_t *layer = &self->layers.ptr[k];
+
+        if ((layer->page == NULL) || !layer->_is_safe || //
+            (layer->page->w.ptr == NULL) ||              //
+            (layer->page->w.row <= 0) || (layer->page->w.col <= 0)) {
+            valid = false;
+        } else {
+            const int row = layer->page->w.row;
+            const int col = layer->page->w.col;
+
+            if (row > (INT_MAX / col)) {
+                valid = false;
+            } else {
+                const int lcount = row * col;
+
+                if (lcount > (INT_MAX - total)) {
+                    valid = false;
+                } else {
+                    total += lcount;
+                }
+            }
+        }
+    }
+
+    if (valid) {
+        rvalue = total;
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check that every value in a float buffer is finite.
+ *
+ * @param[in] src    Buffer to inspect.
+ * @param[in] count  Number of floats in @p src (must be > 0).
+ * @return true if @p src is non-NULL, @p count > 0 and all values are finite.
+ */
+static bool _all_finite(const float *src, int count) {
+    bool rvalue = (src != NULL) && (count > 0);
+
+    for (int i = 0; rvalue && (i < count); ++i) {
+        rvalue = isfinite(src[i]);
+    }
+
+    return rvalue;
 }
 
 // -----------------------------------------------------------------------------
@@ -401,6 +487,143 @@ bool g_network_pages_check(g_pages_t *pages) {
                 }
             }
         }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Copy all network weights into @p dst.
+ *
+ * Layout: layers 0 .. L-1 in order, each @c page->w row-major with the bias in
+ * the last column of each row. Allowed mid-sample; requires a safe network.
+ *
+ * @param[in]  self   Safe network.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal the total
+ *                    weight count.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe network.
+ */
+bool g_network_get_weights(const g_network_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe && //
+                  (self->layers.ptr != NULL) && (self->layers.len > 0);
+
+    if (rvalue) {
+        const int expected = _network_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected);
+    }
+
+    if (rvalue) {
+        int offset = 0;
+
+        for (int k = 0; k < self->layers.len; ++k) {
+            const g_layer_t *layer  = &self->layers.ptr[k];
+            const int        lcount = layer->page->w.row * layer->page->w.col;
+
+            memcpy(dst + offset, layer->page->w.ptr, (size_t)lcount * sizeof(float));
+            offset += lcount;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace all network weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary. Validates the whole
+ * source buffer (exact count, all finite values) before copying into the
+ * layers in order. On success clears every layer's momentum velocity buffer.
+ * On failure no weights are modified.
+ *
+ * @param[in,out] self   Network to update.
+ * @param[in]     src    Source weights (same layout as
+ *                       g_network_get_weights).
+ * @param[in]     count  Source length in floats; must equal the total weight
+ *                       count.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+bool g_network_set_weights(g_network_t *self, const float *src, int count) {
+    bool rvalue = _network_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = _network_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        int offset = 0;
+
+        for (int k = 0; k < self->layers.len; ++k) {
+            g_layer_t *layer  = &self->layers.ptr[k];
+            const int  lcount = layer->page->w.row * layer->page->w.col;
+
+            memcpy(layer->page->w.ptr, src + offset, (size_t)lcount * sizeof(float));
+            offset += lcount;
+
+            float *velocity = layer->page->velocity.ptr;
+
+            if (velocity != NULL) {
+                const int v_len = layer->page->velocity.row * layer->page->velocity.col;
+
+                for (int i = 0; i < v_len; ++i) {
+                    velocity[i] = 0.0f;
+                }
+            }
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Copy one layer's weights into @p dst.
+ *
+ * @param[in]  self       Safe network.
+ * @param[in]  layer_idx  Layer index in [0, layers.len).
+ * @param[out] dst        Destination buffer; must be non-NULL.
+ * @param[in]  count      Destination length in floats; must equal the layer's
+ *                        w.row * w.col.
+ * @return true on success; false on invalid arguments, index, size mismatch
+ *         or unsafe network/layer.
+ */
+bool g_network_get_layer_weights(const g_network_t *self, int layer_idx, float *dst, int count) {
+    bool rvalue = (self != NULL) && self->_is_safe &&               //
+                  (self->layers.ptr != NULL) && (layer_idx >= 0) && //
+                  (layer_idx < self->layers.len);
+
+    if (rvalue) {
+        rvalue = g_layer_get_weights(&self->layers.ptr[layer_idx], dst, count);
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace one layer's weights in place.
+ *
+ * Hot weight update: accepted only when the whole network is at a sample
+ * boundary. Validates size and finite values before copying; on success clears
+ * only that layer's momentum velocity buffer.
+ *
+ * @param[in,out] self       Network to update.
+ * @param[in]     layer_idx  Layer index in [0, layers.len).
+ * @param[in]     src        Source weights for the layer.
+ * @param[in]     count      Source length in floats; must equal the layer's
+ *                           w.row * w.col.
+ * @return true on success; false on invalid arguments, index, unsafe point,
+ *         size mismatch or non-finite source values.
+ */
+bool g_network_set_layer_weights(g_network_t *self, int layer_idx, const float *src, int count) {
+    bool rvalue = _network_update_safe(self) && (layer_idx >= 0) && //
+                  (layer_idx < self->layers.len);
+
+    if (rvalue) {
+        rvalue = g_layer_set_weights(&self->layers.ptr[layer_idx], src, count);
     }
 
     return rvalue;

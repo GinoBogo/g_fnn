@@ -9,7 +9,10 @@
 
 #include "g_cnn.h"
 
+#include <limits.h> // INT_MAX
+#include <math.h>   // isfinite
 #include <stddef.h> // NULL
+#include <string.h> // memcpy
 
 // -----------------------------------------------------------------------------
 // SECTION: local types
@@ -191,6 +194,142 @@ static bool _dense_input_grad(const g_page_t *page, float *out) {
 
             out[i] = acc;
         }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check whether a CNN runner is at a sample boundary.
+ *
+ * @param[in] self  Runner to test; may be NULL.
+ * @return true if the runner, dense head and every stage are safe and all
+ *         step-order flags are clear.
+ */
+static bool _cnn_update_safe(const g_cnn_t *self) {
+    bool rvalue = (self != NULL) && self->_is_safe &&                                 //
+                  (self->stages != NULL) && (self->stages_len > 0) &&                 //
+                  self->dense._is_safe &&                                             //
+                  (self->dense.layers.ptr != NULL) && (self->dense.layers.len > 0) && //
+                  !self->_fwd_done && !self->_err_done && !self->_adj_done;
+
+    for (int k = 0; rvalue && (k < self->dense.layers.len); ++k) {
+        const g_layer_t *layer = &self->dense.layers.ptr[k];
+
+        rvalue = layer->_is_safe && (layer->page != NULL) && //
+                 !layer->_fwd_done && !layer->_err_done && !layer->_adj_done;
+    }
+
+    for (int k = 0; rvalue && (k < self->stages_len); ++k) {
+        const g_cnn_stage_t *stage = &self->stages[k];
+        _stage_ref_t         ref;
+
+        rvalue = _stage_ref(stage, &ref);
+
+        if (rvalue) {
+            if (stage->kind == G_CNN_CONV) {
+                const g_conv_t *conv = stage->u.conv;
+
+                rvalue = conv->_is_safe && //
+                         !conv->_fwd_done && !conv->_err_done && !conv->_adj_done;
+            } else if (stage->kind == G_CNN_POOL) {
+                const g_pool_t *pool = stage->u.pool;
+
+                rvalue = pool->_is_safe && !pool->_fwd_done && !pool->_err_done;
+            } else {
+                rvalue = false;
+            }
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Return the total number of weights in a CNN runner.
+ *
+ * Counts convolution-stage @c w and @c b lengths (pool stages contribute 0)
+ * plus all dense-head layer weights.
+ *
+ * @param[in] self  Runner to inspect; may be NULL.
+ * @return Total parameter count, or 0 if invalid or the total would overflow
+ *         @c int.
+ */
+static int _cnn_weights_count(const g_cnn_t *self) {
+    int  rvalue = 0;
+    bool valid  = (self != NULL) && self->_is_safe &&                 //
+                  (self->stages != NULL) && (self->stages_len > 0) && //
+                  self->dense._is_safe &&                             //
+                  (self->dense.layers.ptr != NULL) && (self->dense.layers.len > 0);
+    int  total  = 0;
+
+    for (int k = 0; valid && (k < self->stages_len); ++k) {
+        const g_cnn_stage_t *stage = &self->stages[k];
+
+        if ((stage->kind == G_CNN_CONV) && (stage->u.conv != NULL) &&       //
+            stage->u.conv->_is_safe && (stage->u.conv->w.ptr != NULL) &&    //
+            (stage->u.conv->b.ptr != NULL) && (stage->u.conv->w.len > 0) && //
+            (stage->u.conv->b.len > 0)) {
+            const g_conv_t *conv = stage->u.conv;
+
+            if (conv->w.len > (INT_MAX - conv->b.len)) {
+                valid = false;
+            } else {
+                const int lcount = conv->w.len + conv->b.len;
+
+                if (lcount > (INT_MAX - total)) {
+                    valid = false;
+                } else {
+                    total += lcount;
+                }
+            }
+        } else if ((stage->kind == G_CNN_POOL) && (stage->u.pool != NULL) && //
+                   stage->u.pool->_is_safe) {
+            // pooling layers have no learnable weights
+        } else {
+            valid = false;
+        }
+    }
+
+    for (int k = 0; valid && (k < self->dense.layers.len); ++k) {
+        const g_layer_t *layer = &self->dense.layers.ptr[k];
+
+        if ((layer->page == NULL) || !layer->_is_safe || //
+            (layer->page->w.ptr == NULL) ||              //
+            (layer->page->w.row <= 0) || (layer->page->w.col <= 0)) {
+            valid = false;
+        } else if (layer->page->w.row > (INT_MAX / layer->page->w.col)) {
+            valid = false;
+        } else {
+            const int lcount = layer->page->w.row * layer->page->w.col;
+
+            if (lcount > (INT_MAX - total)) {
+                valid = false;
+            } else {
+                total += lcount;
+            }
+        }
+    }
+
+    if (valid) {
+        rvalue = total;
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check that every value in a float buffer is finite.
+ *
+ * @param[in] src    Buffer to inspect.
+ * @param[in] count  Number of floats in @p src (must be > 0).
+ * @return true if @p src is non-NULL, @p count > 0 and all values are finite.
+ */
+static bool _all_finite(const float *src, int count) {
+    bool rvalue = (src != NULL) && (count > 0);
+
+    for (int i = 0; rvalue && (i < count); ++i) {
+        rvalue = isfinite(src[i]);
     }
 
     return rvalue;
@@ -454,6 +593,121 @@ void g_cnn_link(g_cnn_t *self) {
         self->Step_Adjust         = Step_Adjust;
         self->Step_Backward       = Step_Backward;
     }
+}
+
+/**
+ * @brief Copy all CNN weights into @p dst.
+ *
+ * Layout: convolution stages in stage order (each @c w then @c b), then the
+ * dense head layers in order (row-major, bias in the last column). Pool stages
+ * contribute no values. Allowed mid-sample; requires a safe runner.
+ *
+ * @param[in]  self   Safe CNN runner.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal the total
+ *                    weight count.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe runner/stages/dense head.
+ */
+bool g_cnn_get_weights(const g_cnn_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
+
+    if (rvalue) {
+        const int expected = _cnn_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected);
+    }
+
+    if (rvalue) {
+        int offset = 0;
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            const g_cnn_stage_t *stage = &self->stages[k];
+
+            if (stage->kind == G_CNN_CONV) {
+                const g_conv_t *conv = stage->u.conv;
+
+                memcpy(dst + offset, conv->w.ptr, (size_t)conv->w.len * sizeof(float));
+                offset += conv->w.len;
+
+                memcpy(dst + offset, conv->b.ptr, (size_t)conv->b.len * sizeof(float));
+                offset += conv->b.len;
+            }
+        }
+
+        for (int k = 0; k < self->dense.layers.len; ++k) {
+            const g_layer_t *layer  = &self->dense.layers.ptr[k];
+            const int        lcount = layer->page->w.row * layer->page->w.col;
+
+            memcpy(dst + offset, layer->page->w.ptr, (size_t)lcount * sizeof(float));
+            offset += lcount;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace all CNN weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary. Validates the whole
+ * source buffer (exact count, all finite values) before copying into
+ * convolution stages and dense head. On success clears dense head layer
+ * momentum velocity buffers. On failure no weights are modified.
+ *
+ * @param[in,out] self   CNN runner to update.
+ * @param[in]     src    Source weights (same layout as g_cnn_get_weights).
+ * @param[in]     count  Source length in floats; must equal the total weight
+ *                       count.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+bool g_cnn_set_weights(g_cnn_t *self, const float *src, int count) {
+    bool rvalue = _cnn_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = _cnn_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        int offset = 0;
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            g_cnn_stage_t *stage = &self->stages[k];
+
+            if (stage->kind == G_CNN_CONV) {
+                g_conv_t *conv = stage->u.conv;
+
+                memcpy(conv->w.ptr, src + offset, (size_t)conv->w.len * sizeof(float));
+                offset += conv->w.len;
+
+                memcpy(conv->b.ptr, src + offset, (size_t)conv->b.len * sizeof(float));
+                offset += conv->b.len;
+            }
+        }
+
+        for (int k = 0; k < self->dense.layers.len; ++k) {
+            g_layer_t *layer  = &self->dense.layers.ptr[k];
+            const int  lcount = layer->page->w.row * layer->page->w.col;
+
+            memcpy(layer->page->w.ptr, src + offset, (size_t)lcount * sizeof(float));
+            offset += lcount;
+
+            float *velocity = layer->page->velocity.ptr;
+
+            if (velocity != NULL) {
+                const int v_len = layer->page->velocity.row * layer->page->velocity.col;
+
+                for (int i = 0; i < v_len; ++i) {
+                    velocity[i] = 0.0f;
+                }
+            }
+        }
+    }
+
+    return rvalue;
 }
 
 // -----------------------------------------------------------------------------

@@ -1124,6 +1124,110 @@ static void test_hybrid_model(void) {
     hybrid_fixture_free(&f);
 }
 
+static void test_hot_weight_update_cnn(void) {
+    // Convolution layer get/set
+    {
+        ConvFixture f;
+
+        conv_fixture_setup(&f, 1, 4, 4, 2, 1, 1, 1, 1, 0, 0, TANH, 0.01f, true);
+        CHECK(f.conv.Create(&f.conv), "conv hot: create");
+
+        float src[4] = {1.25f, -0.5f, 0.75f, 2.0f};
+        float dst[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+        CHECK(g_conv_set_weights(&f.conv, src, 4), "conv hot: set");
+        CHECK(memcmp(f.w, src, sizeof(float) * 2) == 0, "conv hot: weights set");
+        CHECK(memcmp(f.b, src + 2, sizeof(float) * 2) == 0, "conv hot: biases set");
+
+        CHECK(g_conv_get_weights(&f.conv, dst, 4), "conv hot: get");
+        CHECK(memcmp(dst, src, sizeof(float) * 4) == 0, "conv hot: get round trip");
+
+        CHECK(!g_conv_get_weights(&f.conv, NULL, 4), "conv hot: NULL dst rejected");
+        CHECK(!g_conv_get_weights(&f.conv, dst, 3), "conv hot: get wrong count rejected");
+        CHECK(!g_conv_set_weights(&f.conv, NULL, 4), "conv hot: NULL src rejected");
+        CHECK(!g_conv_set_weights(&f.conv, src, 3), "conv hot: set wrong count rejected");
+
+        float snap[4];
+        memcpy(snap, src, sizeof(float) * 4);
+
+        src[3] = NAN;
+        CHECK(!g_conv_set_weights(&f.conv, src, 4), "conv hot: non-finite rejected");
+        CHECK(memcmp(f.w, snap, sizeof(float) * 2) == 0, "conv hot: weights unchanged on failure");
+        CHECK(memcmp(f.b, snap + 2, sizeof(float) * 2) == 0, "conv hot: biases unchanged on failure");
+        src[3] = 2.0f;
+
+        f.conv.Step_Forward(&f.conv);
+        CHECK(f.conv._fwd_done, "conv hot: forward done");
+        CHECK(!g_conv_set_weights(&f.conv, src, 4), "conv hot: set rejected mid-sample");
+        CHECK(memcmp(f.w, snap, sizeof(float) * 2) == 0, "conv hot: weights unchanged mid-sample");
+        CHECK(memcmp(f.b, snap + 2, sizeof(float) * 2) == 0, "conv hot: biases unchanged mid-sample");
+        CHECK(g_conv_get_weights(&f.conv, dst, 4), "conv hot: get allowed mid-sample");
+        CHECK(memcmp(dst, src, sizeof(float) * 4) == 0, "conv hot: mid-sample get matches");
+
+        conv_fixture_free(&f);
+    }
+
+    // Hybrid CNN get/set
+    {
+        HybridFixture f;
+
+        CHECK(hybrid_fixture_create(&f), "cnn hot: create");
+
+        const int n_conv = 2;
+        const int n_p0   = 27;
+        const int n_p1   = 8;
+        const int total  = n_conv + 2 + n_p0 + n_p1; // 39
+
+        float src[39];
+        float dst[39];
+        float snap[39];
+
+        for (int i = 0; i < total; ++i) {
+            src[i] = 0.0625f * (float)(i + 1);
+        }
+
+        f.pages[0].velocity.ptr[0] = 0.5f;
+        f.pages[1].velocity.ptr[0] = 0.5f;
+
+        CHECK(g_cnn_set_weights(&f.cnn, src, total), "cnn hot: set");
+        CHECK(memcmp(f.conv_w, src, sizeof(float) * (size_t)n_conv) == 0, "cnn hot: conv weights set");
+        CHECK(memcmp(f.conv_b, src + n_conv, sizeof(float) * 2) == 0, "cnn hot: conv biases set");
+        CHECK(memcmp(f.p0_w, src + 4, sizeof(float) * (size_t)n_p0) == 0, "cnn hot: layer 0 weights set");
+        CHECK(memcmp(f.p1_w, src + 31, sizeof(float) * (size_t)n_p1) == 0, "cnn hot: layer 1 weights set");
+        CHECK(f.pages[0].velocity.ptr[0] == 0.0f && f.pages[1].velocity.ptr[0] == 0.0f, "cnn hot: dense velocities cleared");
+
+        CHECK(g_cnn_get_weights(&f.cnn, dst, total), "cnn hot: get");
+        CHECK(memcmp(dst, src, sizeof(float) * (size_t)total) == 0, "cnn hot: get round trip");
+
+        memcpy(snap, src, sizeof(float) * (size_t)total);
+
+        CHECK(!g_cnn_set_weights(&f.cnn, NULL, total), "cnn hot: NULL src rejected");
+        CHECK(!g_cnn_set_weights(&f.cnn, src, total - 1), "cnn hot: set wrong count rejected");
+        CHECK(!g_cnn_get_weights(&f.cnn, NULL, total), "cnn hot: NULL dst rejected");
+        CHECK(!g_cnn_get_weights(&f.cnn, dst, total - 1), "cnn hot: get wrong count rejected");
+
+        src[total - 1] = INFINITY;
+        CHECK(!g_cnn_set_weights(&f.cnn, src, total), "cnn hot: non-finite rejected");
+        CHECK(memcmp(f.conv_w, snap, sizeof(float) * (size_t)n_conv) == 0, "cnn hot: conv weights unchanged on failure");
+        CHECK(memcmp(f.conv_b, snap + n_conv, sizeof(float) * 2) == 0, "cnn hot: conv biases unchanged on failure");
+        CHECK(memcmp(f.p0_w, snap + 4, sizeof(float) * (size_t)n_p0) == 0, "cnn hot: layer 0 unchanged on failure");
+        CHECK(memcmp(f.p1_w, snap + 31, sizeof(float) * (size_t)n_p1) == 0, "cnn hot: layer 1 unchanged on failure");
+        src[total - 1] = 0.0625f * (float)total;
+
+        f.cnn.Step_Forward(&f.cnn);
+        CHECK(f.cnn._fwd_done, "cnn hot: forward done");
+        CHECK(!g_cnn_set_weights(&f.cnn, src, total), "cnn hot: set rejected mid-sample");
+        CHECK(memcmp(f.conv_w, snap, sizeof(float) * (size_t)n_conv) == 0, "cnn hot: conv weights unchanged mid-sample");
+        CHECK(memcmp(f.conv_b, snap + n_conv, sizeof(float) * 2) == 0, "cnn hot: conv biases unchanged mid-sample");
+        CHECK(memcmp(f.p0_w, snap + 4, sizeof(float) * (size_t)n_p0) == 0, "cnn hot: layer 0 unchanged mid-sample");
+        CHECK(memcmp(f.p1_w, snap + 31, sizeof(float) * (size_t)n_p1) == 0, "cnn hot: layer 1 unchanged mid-sample");
+        CHECK(g_cnn_get_weights(&f.cnn, dst, total), "cnn hot: get allowed mid-sample");
+        CHECK(memcmp(dst, snap, sizeof(float) * (size_t)total) == 0, "cnn hot: mid-sample get matches");
+
+        hybrid_fixture_free(&f);
+    }
+}
+
 // -----------------------------------------------------------------------------
 
 int main(void) {
@@ -1135,6 +1239,7 @@ int main(void) {
     test_pool_gradient();
     test_pool_validation();
     test_hybrid_model();
+    test_hot_weight_update_cnn();
 
     printf("%d checks, %d failures\n", g_checks, g_failures);
 
