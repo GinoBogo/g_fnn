@@ -132,194 +132,403 @@ An overview of the aforementioned Activation Functions, including their definiti
 
 Leaky ReLU and PReLU look identical at first, but Leaky ReLU uses a fixed small slope ($\alpha$, typically 0.01) for negative values, while PReLU learns the slope ($\beta$) during training, providing more flexibility. Softmax should be used for the output layer in conjunction with a cross-entropy loss function. GELU (tanh approximation) is a smooth hidden-layer activation that saturates to the identity branch for $z \geq 10$ and to zero for $z \leq -10$, avoiding overflow in its derivative; Hard Swish is the piecewise clamped variant of Swish, using the one-sided subgradient at the $z = \pm 3$ kinks.
 
-### CNN runner
+### Error Functions
+Error Functions, also known as Loss Functions or Cost Functions, are used to measure the difference between the **predicted output** of a neural network and the **actual output**. The goal is to minimize this difference, which is typically achieved through optimization algorithms.
 
-A convolutional neural network (CNN) stacks convolution and pooling layers,
-then passes the result to a dense network for the final answer. This is the
-usual layout for image recognition and similar tasks.
+Common Error Functions are:
 
-### Training
+| Name | Definition | Applicability |
+|--|-----|-----|
+| **Mean Squared Error**  | $MSE = \frac{1}{n} \sum_{i=1}^n (\hat{y_i} - y_i)^2$ | Regression |
+| **Mean Absolute Error** | $MAE = \frac{1}{n} \sum_{i=1}^n abs(\hat{y_i} - y_i)$ | Regression |
+| **Cross Entropy** | $CE = -\sum_{i=1}^n y_i \log(\hat{y_i}) - (1 - y_i) \log(1 - \hat{y_i})$ | Classification (binary) |
+| **Binary Cross Entropy** | $BCE = -\sum_{i=1}^n y_i \log(\hat{y_i}) - (1 - y_i) \log(1 - \hat{y_i})$ | Classification (binary) |
 
-Training is a repeated loop: make a guess, measure the error, and adjust the
-weights to reduce that error. This library trains **one sample at a time**
-using stochastic gradient descent (SGD), with optional momentum and a
-decaying learning rate.
+where:
+- $n$ is the number of samples
+- $y_i$ is the actual output
+- $\hat{y_i}$ is the predicted output
 
-## Training order
+Next, we will focus on the **Mean Squared Error** (MSE) Error Function, which is calculated for the output layer neurons.
 
-For each sample, call these steps in this exact order:
+![Fig. 1](resources/images/g_ffn_fig01.png)
 
-1. `Step_Forward` — run the network and produce a guess.
-2. `Step_Errors` — compare the guess with the expected answer and compute
-   the error plus output gradients.
-3. `Step_Adjust` — update learning rates for the next weight change (for
-   example, apply decay).
-4. `Step_Backward` — propagate the error backwards and update the weights.
+The contribution of the generic $n$-th neuron to the MSE is:
 
-Out-of-order calls are ignored. This keeps the training loop safe even if
-something is called at the wrong time.
+(8) $\ \ \ \ E_n^{(L)} = \frac{1}{2} \left(y_n^{(L)} - y_n\right)^2$
 
-## Activation functions
+where:
 
-An activation function adds a curve to a neuron's output. Without it, a
-network could only learn straight-line relationships. Each activation below
-includes a simple description and common real-world uses.
+- $\frac{1}{2}$ is a normalization factor that does not affect the gradient's meaning,
 
-### Input and general purpose
+- $L$ is the number of layers in the neural network.
 
-- **Linear** — Keeps the value unchanged.  
-  *Typical uses:* the input layer, regression tasks such as predicting a
-  price or temperature, and feeding raw measurements into a network.
+The corresponding $n$-th **gradient** is:
 
-### Hidden layers
+(9) $\ \ \ \ \frac{\partial E_n^{(L)}}{\partial y_n^{(L)}} = y_n^{(L)} - y_n$
 
-- **Tanh** — Squashes values into the range -1 to 1, centered at zero.  
-  *Typical uses:* shallow networks and recurrent models (RNNs, LSTMs) for
-  time-series forecasting and speech processing.
+Intuitively, the gradient $\frac{\partial E}{\partial \hat{y}}$ measures how the error $E$ changes with variations in the output $\hat{y}$. Since common error functions like $E(\hat{y}, y)$ are non-negative, the gradient provides the direction to adjust the output to minimize the error. A decreasing error generally indicates that the network training is progressing as expected, provided the updates are correctly applied.
 
-- **ReLU** — Keeps positive values and turns negatives into zero. Cheap and
-  widely used.  
-  *Typical uses:* image classifiers, face recognition, medical scan analysis,
-  recommendation systems, and fraud detection. In remote sensing and satellite
-  imagery analysis, it is a common hidden-layer choice for land-cover
-  classification and building detection.
+The MSE for the output layer is:
 
-- **Leaky ReLU** — Like ReLU, but lets a small part of negative values
-  through. Helps keep neurons from going silent.  
-  *Typical uses:* deep image recognition and object detection, including
-  satellite image analysis where plain ReLU can stall training.
+(10) $\ \ \ \ E_T^{(L)} = \sum_{n=0}^{P_L-1} E_n^{(L)}$
 
-- **PReLU** — Like leaky ReLU, but the negative slope is learned during
-  training.  
-  *Typical uses:* face recognition and image classification models that need
-  extra flexibility, such as satellite image classification and segmentation.
+and the $j$-th gradient of the MSE is:
 
-- **Swish** — A smooth curve that often trains better than ReLU.  
-  *Typical uses:* deep image classification and object detection (for
-  example, EfficientNet-style models), including satellite image
-  classification and object detection.
+(11) $\ \ \ \ \frac{\partial E_T^{(L)}}{\partial y_j^{(L)}} = \frac{\partial}{\partial y_j^{(L)}} \sum_{n=0}^{P_L-1} E_n^{(L)}$
 
-- **ELU** — Smooth like Swish, with negative values settling near -1.  
-  *Typical uses:* image classification and generative image models, as well
-  as satellite image classification and segmentation.
+There are not interactions between the outputs of the neurons in the output layer. This means that the total gradient is simply the sum of the gradients of the output layer neurons. Equation (11) becomes:
 
-- **Softplus** — A smooth version of ReLU.  
-  *Typical uses:* generative and Bayesian models (BNNs, GANs, VAEs) for image
-  generation, uncertainty estimation, and anomaly detection, including change
-  detection and anomaly analysis in satellite imagery.
+(12) $\ \ \ \ \frac{\partial E_T^{(L)}}{\partial y_j^{(L)}} = \sum_{n=0}^{P_L-1} \frac{\partial E_n^{(L)}}{\partial y_j^{(L)}}$
 
-- **GELU** — A smooth, softly weighted ReLU. Common in transformers.  
-  *Typical uses:* chatbots, machine translation, text generation, code
-  assistants, and other LLM applications. Also used in vision transformers for
-  remote sensing image analysis, land-use classification, and change
-  detection.
+Considering that $\frac{\partial E_n^{(L)}}{\partial y_j^{(L)}} = 0$ for $j \neq n$ and using (9) in (12), we have:
 
-- **Hard Swish** — A cheap approximation of Swish, made for low-power
-  hardware.  
-  *Typical uses:* real-time object detection and image classification on
-  phones and embedded devices, and on-board satellite image analysis such as
-  fire, smoke, or infrastructure detection on low-power hardware.
+(13) $\ \ \ \ \frac{\partial E_T^{(L)}}{\partial y_j^{(L)}} = \frac{\partial E_j^{(L)}}{\partial y_j^{(L)}} \Rightarrow y_j^{(L)} - y_j$
 
-### Output layers
+Equation (13) tells us how sensitive the error $E_j^{(L)}$ is to changes in the output $y_j^{(L)}$. These changes in $y_j^{(L)}$, in turn, depend on variations in $z_j^{(L)}$, given that $y_j^{(L)} = g^{(L)}(z_j^{(L)})$. To find the relationship between variations in $E_j^{(L)}$ and variations in $z_j^{(L)}$, it worths recalling the **chain rule** for derivatives:
 
-- **Sigmoid** — Squashes values into the range 0 to 1, useful as a
-  probability for yes/no answers.  
-  *Typical uses:* spam vs. not spam, fraud vs. normal transaction, and
-  disease present vs. absent. In satellite imagery it suits binary screening:
-  fire vs. no fire, smoke vs. clear sky, or building vs. background (for
-  example, military or critical-infrastructure detection).
+(14) $\ \ \ \ \frac{df}{dx} = \frac{df}{dg} \cdot \frac{dg}{dx}$
 
-- **Softmax** — Turns a whole layer's values into probabilities that sum to 1.  
-  *Typical uses:* multi-class classification such as digit or object
-  recognition, and choosing the next token in language models. For satellite
-  imagery it supports land-cover and land-use mapping, separating buildings,
-  vehicles, vegetation, water, and burn scars.
+In other words, the derivative of a **composite function** $f\left(g(x)\right)$ with respect to $x$ is the product of the derivative of $f$ with respect to $g$ and the derivative of $g$ with respect to $x$. Applying this rule to the error $E_j^{(L)}$ we have:
 
-Note: convolution layers accept only elementwise activations, so PReLU and
-Softmax cannot be used there.
+(15) $\ \ \ \ \frac{\partial E_j^{(L)}}{\partial z_j^{(L)}} = \frac{\partial E_j^{(L)}}{\partial y_j^{(L)}} \cdot \frac{\partial y_j^{(L)}}{\partial z_j^{(L)}}$
 
-## Measuring error
+and using (5) in (15):
 
-The dense `g_mlp` network supports two loss functions:
+(16) $\ \ \ \ \frac{\partial E_j^{(L)}}{\partial z_j^{(L)}} = \frac{\partial E_j^{(L)}}{\partial y_j^{(L)}} \cdot g'^{(L)}\left(z_j^{(L)}\right)$
 
-- **Mean squared error (MSE)** — The average squared difference between the
-  guess and the correct answer. The default; suits regression.
-- **Cross-entropy** — Measures how far predicted probabilities are from the
-  correct class. Pairs with a Softmax output for classification.
+By applying the same method, it is possible to determine the relationship between variations in $E_j^{(L)}$ and variations in $y_i^{(L-1)}$, which correspond to the output of the $i$-th neuron in the previous layer $L-1$. As a result, we have:
 
-## Reproducibility
+(17) $\ \ \ \ \frac{\partial E_j^{(L)}}{\partial y_i^{(L-1)}} = \frac{\partial E_j^{(L)}}{\partial z_j^{(L)}} \cdot \frac{\partial z_j^{(L)}}{\partial y_i^{(L-1)}}$
 
-Weights start from random values. The library uses a global pseudo-random
-generator with optional explicit seeds, so the same seed and layout produce
-the same initial weights and results every run. This is useful for tests,
-debugging, and comparing experiments.
+Using (7) and (16) in (17) we have:
 
-## Hot weight updates
+(18) $\ \ \ \ \frac{\partial E_j^{(L)}}{\partial y_i^{(L-1)}} = \frac{\partial E_j^{(L)}}{\partial y_j^{(L)}} \cdot g'^{(L)}\left(z_j^{(L)}\right) \cdot w_{ji}^{(L)}$
 
-The library can replace trained weights in a running model, for example to
-push an update from a ground station to a satellite. Updates stay in place
-and never allocate or re-alias buffers.
+Equation (18) represents the amount of MSE variation that the $j$-th neuron in layer $L$ receives from the $i$-th neuron in layer $L-1$. However, the $i$-th neuron also supplies MSE variations to other neurons in layer $L$. Thus, the total amount of MSE variations that depend on the $i$-th neuron is:
 
-- **API**: use `g_layer_set_weights`, `g_mlp_set_weights`,
-  `g_mlp_set_layer_weights`, `g_conv_set_weights`, or
-  `g_cnn_set_weights`. Read current weights back with the matching
-  `*_get_weights` functions.
-- **Layout**: dense layers store weights row-major with the bias in the last
-  column of each row. A network buffer concatenates its layers in order. A
-  convolution buffer stores `w` then `b`. A CNN buffer stores convolution
-  stages in order (each `w` then `b`), then the dense layers.
-- **Validated before writing**: the length must match exactly, pointers must
-  be non-NULL, and every value must be finite. Failed updates leave all
-  weights unchanged.
-- **Only between samples**: setters are accepted only at a sample boundary
-  (all step flags clear). Getters are also allowed while running. There is no
-  locking; callers must coordinate single-threaded use.
-- **Momentum reset**: successful dense-layer updates clear the momentum
-  velocity buffers for those layers.
+(19) $\ \ \ \ \frac{\partial E_i^{(L-1)}}{\partial y_i^{(L-1)}} = \sum_{j=0}^{P_{L}-1} \frac{\partial E_j^{(L)}}{\partial y_i^{(L-1)}}$
 
-## Modules
+Using (17) in (19) we have:
 
-| File | Purpose |
-|------|---------|
-| `g_page.*` | Shared data containers: vectors, matrices, tensors, and layer pages. |
-| `g_random.*` | Seeded pseudo-random generator used to initialize weights. |
-| `g_neuron.*` | One neuron: pre-activation, activation, and derivatives. |
-| `g_layer.*` | A layer of neurons bound to one page. |
-| `g_mlp.*` | A dense feed-forward network made of chained layers. |
-| `g_conv.*` | 2-D convolution layer with training support. |
-| `g_pool.*` | 2-D max-pooling layer. |
-| `g_cnn.*` | CNN runner: convolution/pooling stages plus a dense head. |
+(20) $\ \ \ \ \frac{\partial E_i^{(L-1)}}{\partial y_i^{(L-1)}} = \sum_{j=0}^{P_{L}-1} \frac{\partial E_j^{(L)}}{\partial y_j^{(L)}} \cdot g'^{(L)}\left(z_j^{(L)}\right) \cdot w_{ji}^{(L)}$
 
-Each module has a `.h` header describing its public API and a `.c` file with
-the implementation.
+Note that, all elements in the second term of the equation (20) are known once a forward propagation step is performed. Take in mind that $\frac{\partial E_i^{(L-1)}}{\partial y_i^{(L-1)}}$ plays a similar role for the layer $L-1$ as $\frac{\partial E_T^{(L)}}{\partial y_j^{(L)}}$ - see equation (13) - does for the output layer $L$.
 
-## Pseudo-class docs
+![Fig. 2](resources/images/g_ffn_fig02.png)
 
-Simple, beginner-friendly docs for each module:
+We can generalize the equation (20) to any layer $k$ in the range $1 \leq k \leq L-1$. In this case, we have:
 
-- [`g_neuron`](src/docs/g_neuron.md) — one neuron (smallest calculation unit)
-- [`g_layer`](src/docs/g_layer.md) — a group of neurons (one layer)
-- [`g_mlp`](src/docs/g_mlp.md) — a dense feed-forward network made of chained layers
-- [`g_conv`](src/docs/g_conv.md) — 2D convolution layer (kernels/filters)
-- [`g_pool`](src/docs/g_pool.md) — 2D max-pooling layer
-- [`g_cnn`](src/docs/g_cnn.md) — CNN runner (conv/pool stages + dense head)
-- [`g_page`](src/docs/g_page.md) — shared data containers and settings
-- [`g_random`](src/docs/g_random.md) — random number helper (seeding/reproducibility)
+(21) $\ \ \ \ \frac{\partial E_i^{(k)}}{\partial y_i^{(k)}} = \sum_{j=0}^{P_{k+1}-1} \frac{\partial E_j^{(k+1)}}{\partial y_j^{(k+1)}} \cdot g'^{(k+1)}\left(z_j^{(k+1)}\right) \cdot w_{ij}^{(k+1)}$
 
-## Basic usage flow
+![Fig. 3](resources/images/g_ffn_fig03.png)
 
-1. **Bind** — call the module's `*_bind()` function once to bind its function
-   pointers (for example, `g_mlp_bind()`).
-2. **Set up** — fill in the struct configuration and point its buffers at
-   your own float arrays.
-3. **Create** — call `Create()` to validate the layout and prepare internal
-   state.
-4. **Initialize weights** — call `Init_Weights()` or, for repeatable results,
-   `Init_Weights_Seeded()`.
-5. **Train** — for each sample, run the four training steps in order. Repeat
-   over your data for as many epochs as needed.
-6. **Clean up** — call `Destroy()` when finished.
+The following is a basic example in C that illustrates the above-mentioned concepts:
 
----
+```C
+#include <math.h>   // expf, sqrtf
+#include <stdio.h>  // NULL
+#include <stdlib.h> // RAND_MAX, calloc, free, malloc, rand, srand
+#include <time.h>   // time
 
-Author: Gino Francesco Bogo
+extern void load_network_inputs(float **x, int neurons);
+extern void load_actual_outputs(float *actual_y, int neurons);
+
+// Activation function: SIGMOID
+static float g_sigmoid(float z) {
+    return 1.0f / (1.0f + expf(-z));
+}
+
+// Derivative of SIGMOID
+static float d_sigmoid(float y) {
+    return y * (1.0f - y);
+}
+
+// Activation function: RELU
+static float g_relu(float z) {
+    return z > 0.0f ? z : 0.0f;
+}
+
+// Derivative of RELU
+static float d_relu(float y) {
+    return y > 0.0f ? 1.0f : 0.0f;
+}
+
+// Xavier/Glorot Uniform Initialization (Sigmoid/Tanh)
+static void xavier_init(float *weights, int fan_in, int fan_out) {
+    float range = sqrtf(6.0f / (fan_in + fan_out));
+
+    for (int i = 0; i < fan_in; i++) {
+        weights[i] = ((float)rand() / (float)RAND_MAX) * 2 * range - range;
+    }
+
+    weights[fan_in] = 0.0f; // bias term
+}
+
+// He Uniform Initialization (ReLU)
+static void he_init(float *weights, int fan_in) {
+    float range = sqrtf(6.0f / fan_in);
+
+    for (int i = 0; i < fan_in; i++) {
+        weights[i] = ((float)rand() / (float)RAND_MAX) * 2 * range - range;
+    }
+
+    weights[fan_in] = 0.0f; // bias term
+}
+
+// Free memory if needed
+static void free_mem(void *ptr) {
+    if (ptr != NULL) {
+        free(ptr);
+    }
+}
+
+int main(void) {
+    // Seed for random number generation
+    srand(time(NULL));
+
+    const int L   = 4;               // number of layers
+    const int P[] = {7, 20, 20, 10}; // number of neurons in each layer
+
+    // Matrices of pointers: [layer: k][neuron: j][input: i]
+    float **x[L];
+    float **w[L];
+    // Arrays of pointers: [layer: k][neuron: j]
+    float *z[L];
+    float *y[L];
+    float *dE_dy[L];
+    float *dy_dz[L];
+
+    // Allocate memory
+    for (int k = 0; k < L; k++) {
+        if (k == 0) {
+            // Input layer (no weights, no biases, no derivatives)
+            y[0] = (float *)calloc(P[0], sizeof(float));
+        } else {
+            // Hidden and output layers
+            x[k] = (float **)calloc(P[k], sizeof(float *));
+            w[k] = (float **)calloc(P[k], sizeof(float *));
+
+            z[k]     = (float *)calloc(P[k], sizeof(float));
+            y[k]     = (float *)calloc(P[k], sizeof(float));
+            dE_dy[k] = (float *)calloc(P[k], sizeof(float));
+            dy_dz[k] = (float *)calloc(P[k], sizeof(float));
+
+            for (int j = 0; j < P[k]; j++) {
+                x[k][j] = (float *)calloc(P[k - 1], sizeof(float));
+                w[k][j] = (float *)calloc(P[k - 1] + 1, sizeof(float));
+                // Initialize weights
+                if (k == L - 1) {
+                    // Output layer
+                    xavier_init(w[k][j], P[k - 1], P[k]);
+                } else {
+                    // Hidden layers
+                    he_init(w[k][j], P[k - 1]);
+                }
+            }
+        }
+    }
+
+    float *actual_y = (float *)calloc(P[L - 1], sizeof(float));
+
+    // Load network inputs directly into y[0] (i.e., input layer outputs)
+    load_network_inputs(&y[0], P[0]);
+
+    // Forward pass
+    for (int k = 1; k < L; k++) {
+        for (int j = 0; j < P[k]; j++) {
+            // Initialize z with bias
+            z[k][j] = w[k][j][P[k - 1]];
+
+            // Calculate weighted sum of inputs
+            for (int i = 0; i < P[k - 1]; i++) {
+                z[k][j] += w[k][j][i] * y[k - 1][i];
+            }
+
+            // Apply activation function
+            y[k][j] = (k == L - 1) ? g_sigmoid(z[k][j]) : g_relu(z[k][j]);
+        }
+    }
+
+    // Put "Backward pass" here
+    // ...
+
+    // Release memory
+    for (int k = 0; k < L; k++) {
+        if (k == 0) {
+            free_mem(y[0]);
+        } else {
+            for (int j = 0; j < P[k]; j++) {
+                free_mem(x[k][j]);
+                free_mem(w[k][j]);
+            }
+            free_mem(x[k]);
+            free_mem(w[k]);
+
+            free_mem(y[k]);
+            free_mem(z[k]);
+            free_mem(dE_dy[k]);
+            free_mem(dy_dz[k]);
+        }
+    }
+
+    free_mem(actual_y);
+
+    return 0;
+}
+```
+
+### Backpropagation
+Backpropagation is a key **learning algorithm** for artificial neural networks that calculates the gradient of the Error Function with respect to the network's weights by applying the **chain rule**. It adjusts the weights iteratively to minimize the error and improve the model's predictions. 
+
+Equation (21) explains how the $E_j^{(k)}$ error propagates backward from the output layer to the hidden layers. Additionally, $E_j^{(k)}$ is the most suitable term for updating the weights. Using the notation $u$ to represent the updated value of the weight $w$, we write:
+
+(22) $\ \ \ \ u_{ji}^{(k)} = w_{ji}^{(k)} - \eta \cdot \frac{\partial E_j^{(k)}}{\partial w_{ji}^{(k)}}$
+
+where $\eta$ is the **learning rate**, which controls the step size of the gradient descent algorithm. By applying the chain rule twice, we can express the weight update as:
+
+(23) $\ \ \ \ u_{ji}^{(k)} = w_{ji}^{(k)} - \eta \cdot \frac{\partial E_j^{(k)}}{\partial y_j^{(k)}} \cdot \frac{\partial y_j^{(k)}}{\partial z_{j}^{(k)}} \cdot \frac{\partial z_{j}^{(k)}}{\partial w_{ji}^{(k)}}$
+
+Using (5) and (6) in (23) we have:
+
+(24) $\ \ \ \ u_{ji}^{(k)} = w_{ji}^{(k)} - \eta \cdot \frac{\partial E_j^{(k)}}{\partial y_j^{(k)}} \cdot g'^{(k)}\left(z_j^{(k)}\right) \cdot y_i^{(k-1)}$
+
+Using (13) in (24) we have:
+
+(25) $\ \ \ \ u_{ji}^{(k)} = w_{ji}^{(k)} - \eta \cdot \frac{\partial E_j^{(k)}}{\partial y_j^{(k)}} \cdot g'^{(k)}\left(z_j^{(k)}\right) \cdot x_{ji}^{(k)}$
+
+The (25) is the key equation of the back-propagation algorithm. It shows that the weight update depends on the error gradient, the derivative of the activation function, and the input to the neuron. The learning rate $\eta$ controls how much we adjust the weights based on this information.
+
+For the output layer $k = L$, we have:
+
+(25) $\ \ \ \ \frac{\partial E_{j}^{(L)}}{\partial y_{j}^{(L)}} = y_{j}^{(L)} - y_{j}$
+
+For the hidden layers $1 \leq k \lt L$, we have:
+
+(26) $\ \ \ \ \frac{\partial E_{j}^{(k)}}{\partial y_{j}^{(k)}} = \sum_{i=0}^{P_{k+1}-1} \frac{\partial E_{i}^{(k+1)}}{\partial y_{i}^{(k+1)}} \cdot g'^{(k+1)}\left(z_i^{(k+1)}\right) \cdot w_{ji}^{(k+1)}$
+
+The (25) and (26) equations can be used to calculate the error gradients for the output and hidden layers, respectively. The backpropagation algorithm iteratively updates the weights of the neural network using these gradients, allowing the model to learn from its errors and improve its predictions over time.
+
+The following code completes the previous example by adding the backpropagation part:
+
+```C
+// Backward pass
+load_actual_outputs(actual_y, P[L - 1]);
+
+// Calculate dy/dz for all layers
+for (int k = L - 1; k > 0; k--) {
+    for (int j = 0; j < P[k]; j++) {
+        dy_dz[k][j] = (k == L - 1) ? d_sigmoid(y[k][j]) : d_relu(y[k][j]);
+    }
+}
+
+// Calculate dE/dy for all layers
+for (int k = L - 1; k > 0; k--) {
+    if (k == L - 1) {
+        // Output layer
+        for (int j = 0; j < P[k]; j++) {
+            dE_dy[k][j] = y[k][j] - actual_y[j];
+        }
+    } else {
+        // Hidden layers
+        for (int i = 0; i < P[k - 1]; i++) {
+            dE_dy[k][i] = 0.0f;
+
+            for (int j = 0; j < P[k]; j++) {
+                dE_dy[k][i] += dE_dy[k + 1][j] * dy_dz[k + 1][j] * w[k + 1][j][i];
+            }
+        }
+    }
+}
+
+// Learning rate
+const float lr[] = {0.03f, 0.02f, 0.01f};
+
+// Update weights
+for (int k = L - 1; k > 0; k--) {
+    for (int j = 0; j < P[k]; j++) {
+        float delta = dE_dy[k][j] * dy_dz[k][j];
+
+        // Update bias
+        w[k][j][P[k - 1]] -= lr[k - 1] * delta;
+
+        // Update other weights
+        for (int i = 0; i < P[k - 1]; i++) {
+            w[k][j][i] -= lr[k - 1] * delta * y[k - 1][i];
+        }
+    }
+}
+```
+### Weights Initialization
+Weight initialization is the process of assigning initial values to the weights of a neural network. Its goal is to find optimal starting values that enable efficient training and help the network converge to high accuracy. Note that each initialization with different weights may lead the network to converge to different solutions.
+
+The simplest method is **Zero Initialization**, which sets all weights to zero. While easy to implement, this approach often harms learning because symmetric weight updates prevent neurons from developing distinct features, resulting in poor model performance.
+
+Historically, the first practical method was **Random Initialization**, where weights are sampled from a Gaussian (Normal) distribution or a Uniform distribution within small intervals, such as:
+
+Gaussian (Normal):
+
+(27) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{N}(0, \sigma^2)$
+
+Uniform, symmetric:
+
+(28) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{U}(-\sigma, \sigma)$
+
+Uniform, fixed range:
+
+(29) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{U}(-1, 1)$
+
+This heuristic works well for many problems but fails to account for each layer's input/output dimensions. For example, layers with many inputs and few outputs typically require smaller weights to prevent exploding gradients, while layers with few inputs and many outputs often need larger weights to mitigate vanishing gradients.
+
+Alternative approaches that demonstrated better performance in deep networks are:
+
+- **Xavier/Glorot Initialization** (Glorot & Bengio, 2010), which uses a scaling factor based on the number of inputs and outputs:
+
+(30) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{U}(-\sqrt{\frac{6}{I + O}}, \sqrt{\frac{6}{I + O}})$
+
+(31) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{N}(0, \sqrt{\frac{2}{I + O}})$
+
+where $I$ and $O$ are the number of inputs and outputs, respectively. This initialization is known to work well with Sigmoid/Tanh activation functions.
+
+- **He Initialization** (Kaiming et al., 2015), which uses a scaling factor based on the number of inputs:
+
+(32) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{U}(-\sqrt{\frac{6}{I}}, \sqrt{\frac{2}{I}})$
+
+(33) $\ \ \ \ w_{ji}^{(k)} \sim \mathcal{N}(0, \sqrt{\frac{2}{I}})$
+
+where $I$ is the number of inputs. This initialization is known to work well with ReLU/LeakyReLU activation functions.
+
+The Gaussian (Normal) distribution is computationally more expensive to sample than the Uniform distribution — typically requiring transformations like the **Box-Muller** method or approximations — but it often provides superior initialization for deep networks with many hidden layers. For example, the Box-Muller transform converts two uniform random variables into normally distributed values, ensuring statistically robust weight initialization at the cost of additional operations.
+
+```C
+#include <math.h>   // sqrtf, logf
+#include <stdlib.h> // RAND_MAX, rand
+
+// Box-Muller transform for normal distribution
+static float rand_normal(void) {
+    static float n2        = 0.0;
+    static int   n2_cached = 0;
+
+    if (!n2_cached) {
+        float x, y, r, n1;
+        do {
+            x = 2.0f * rand() / (float)RAND_MAX - 1.0f;
+            y = 2.0f * rand() / (float)RAND_MAX - 1.0f;
+            r = x * x + y * y;
+        } while (r == 0.0f || r >= 1.0f);
+
+        float d = sqrtf(-2.0f * logf(r) / r);
+
+        n1 = x * d;
+        n2 = y * d;
+
+        n2_cached = 1;
+        return n1;
+    } else {
+        n2_cached = 0;
+        return n2;
+    }
+}
+```
+
+In summary, weight initialization is a crucial step in training deep neural networks, and its choice can significantly impact the performance and convergence of the model.
