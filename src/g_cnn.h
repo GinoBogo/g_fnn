@@ -18,8 +18,8 @@
 #include "g_mlp.h"  // g_mlp_t
 #include "g_pool.h" // g_pool_t
 
-/*
- * Contract:
+/**
+ * @par Contract
  * - Call g_cnn_vtable() exactly once before Create/Destroy (or again after
  *   Destroy). Stage objects are caller-owned and must already be created
  *   (safe) before g_cnn.Create.
@@ -43,26 +43,43 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief Kind of a CNN stage in g_cnn_stage_t.
+ */
 typedef enum g_cnn_stage_kind_t {
-    G_CNN_CONV = 0,
-    G_CNN_POOL = 1
+    G_CNN_CONV = 0, ///< Convolution stage (@c u.conv).
+    G_CNN_POOL = 1  ///< Pooling stage (@c u.pool).
 } g_cnn_stage_kind_t;
 
+/**
+ * @brief One CNN stage: a tagged union holding a conv or pool layer.
+ *
+ * The pointed-to stage object is caller-owned.
+ */
 typedef struct g_cnn_stage_t {
-    g_cnn_stage_kind_t kind;
+    g_cnn_stage_kind_t kind; ///< Active union member selector.
 
+    /**
+     * @brief Stage implementation pointer (selected by @c kind).
+     */
     union {
-        g_conv_t *conv;
-        g_pool_t *pool;
-    } u;
+        g_conv_t *conv; ///< Convolution layer when @c kind == G_CNN_CONV.
+        g_pool_t *pool; ///< Pooling layer when @c kind == G_CNN_POOL.
+    } u;                ///< Stage-specific layer pointer.
 } g_cnn_stage_t;
 
+/**
+ * @brief Hybrid CNN runner: convolution/pooling stages feeding a dense head.
+ *
+ * Stages and pages are caller-owned; the embedded dense head is created and
+ * destroyed by the runner. See the Contract block above for chaining rules.
+ */
 typedef struct g_cnn_t {
     // variables
-    g_cnn_stage_t *stages;
-    int            stages_len;
-    g_pages_t     *pages;
-    g_mlp_t        dense;
+    g_cnn_stage_t *stages;     ///< Caller-owned stage array.
+    int            stages_len; ///< Number of stages.
+    g_pages_t     *pages;      ///< Caller-owned page array for the dense head.
+    g_mlp_t        dense;      ///< Embedded dense classification head.
 
     // functions
     /**
@@ -105,10 +122,10 @@ typedef struct g_cnn_t {
     void (*Step_Backward)(struct g_cnn_t *self);
 
     // intrinsic
-    bool _is_safe;
-    bool _fwd_done;
-    bool _err_done;
-    bool _adj_done;
+    bool _is_safe;  ///< Runner passed Create.
+    bool _fwd_done; ///< Step_Forward ran since last Backward.
+    bool _err_done; ///< Step_Errors ran since last Forward.
+    bool _adj_done; ///< Step_Adjust ran since last Errors.
 } g_cnn_t;
 
 // -----------------------------------------------------------------------------

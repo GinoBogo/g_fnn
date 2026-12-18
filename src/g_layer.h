@@ -15,8 +15,8 @@
 
 #include "g_neuron.h" // g_neuron_t
 
-/*
- * Contract:
+/**
+ * @par Contract
  * - Call g_layer_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live layer is unsupported.
  * - Page buffers are caller-owned: they must outlive the layer/network and
@@ -37,11 +37,17 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief A layer of neurons bound to one page.
+ *
+ * Owns its neuron array and exposes per-layer initialization and training
+ * steps. See the Contract block above for buffer ownership and step order.
+ */
 typedef struct g_layer_t {
     // variables
-    int         l_id; // layer index
-    g_page_t   *page;
-    g_neurons_t neurons;
+    int         l_id;    ///< Layer index.
+    g_page_t   *page;    ///< Page shared with this layer's neurons.
+    g_neurons_t neurons; ///< Layer-owned neuron array.
 
     // functions
     /**
@@ -74,15 +80,18 @@ typedef struct g_layer_t {
     void (*Step_Backward)(struct g_layer_t *self);
 
     // intrinsic
-    bool _is_safe;
-    bool _fwd_done; // Step_Forward ran since last Backward
-    bool _err_done; // Step_Errors ran since last Forward
-    bool _adj_done; // Step_Adjust ran since last Errors
+    bool _is_safe;  ///< Layer passed validation and Create.
+    bool _fwd_done; ///< Step_Forward ran since last Backward.
+    bool _err_done; ///< Step_Errors ran since last Forward.
+    bool _adj_done; ///< Step_Adjust ran since last Errors.
 } g_layer_t;
 
+/**
+ * @brief Array of layers (caller-owned storage).
+ */
 typedef struct g_layers_t {
-    g_layer_t *ptr;
-    int        len;
+    g_layer_t *ptr; ///< First layer.
+    int        len; ///< Number of layers.
 } g_layers_t;
 
 // -----------------------------------------------------------------------------

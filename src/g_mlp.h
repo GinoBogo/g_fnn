@@ -16,8 +16,8 @@
 
 #include "g_layer.h"
 
-/*
- * Contract:
+/**
+ * @par Contract
  * - Call g_mlp_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live network is unsupported.
  * - Training steps must run in order per sample:
@@ -36,16 +36,23 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief Multi-Layer Perceptron over chained pages.
+ *
+ * Owns the layer array and the network-level loss/learning-rate state. The
+ * page array is caller-owned. See the Contract block above for step order and
+ * cross-entropy pairing rules.
+ */
 typedef struct g_mlp_t {
     // variables
-    g_pages_t *pages;
-    g_layers_t layers;
+    g_pages_t *pages;  ///< Caller-owned page array.
+    g_layers_t layers; ///< Layer-owned array created by Create.
 
     // loss / scheduling
-    g_loss_type_t loss_type;       // loss function used by Step_Errors
-    float         lr_decay;        // multiplicative LR decay per sample (< 1.0f decays)
-    float         lr_multiplier;   // running decay multiplier, applied to lr_base
-    int           samples_trained; // Step_Adjust calls (one per sample)
+    g_loss_type_t loss_type;       ///< Loss function used by Step_Errors.
+    float         lr_decay;        ///< Multiplicative LR decay per sample (< 1.0f decays).
+    float         lr_multiplier;   ///< Running decay multiplier, applied to lr_base.
+    int           samples_trained; ///< Step_Adjust calls (one per sample).
 
     // functions
     /**
@@ -87,15 +94,18 @@ typedef struct g_mlp_t {
     void (*Step_Backward)(struct g_mlp_t *self);
 
     // intrinsic
-    bool _is_safe;
-    bool _fwd_done; // Step_Forward ran since last Backward
-    bool _err_done; // Step_Errors ran since last Forward
-    bool _adj_done; // Step_Adjust ran since last Errors
+    bool _is_safe;  ///< Network passed Create.
+    bool _fwd_done; ///< Step_Forward ran since last Backward.
+    bool _err_done; ///< Step_Errors ran since last Forward.
+    bool _adj_done; ///< Step_Adjust ran since last Errors.
 } g_mlp_t;
 
+/**
+ * @brief Array of networks (caller-owned storage).
+ */
 typedef struct g_mlps_t {
-    g_mlp_t *ptr;
-    int      len;
+    g_mlp_t *ptr; ///< First network.
+    int      len; ///< Number of networks.
 } g_mlps_t;
 
 // -----------------------------------------------------------------------------

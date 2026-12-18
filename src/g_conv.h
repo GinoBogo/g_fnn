@@ -14,8 +14,8 @@
 
 #include "g_page.h" // f_tensor_t, f_vector_t, g_act_func_type_t
 
-/*
- * Contract:
+/**
+ * @par Contract
  * - Call g_conv_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Configure the layer fields and buffers, then call
  *   Create().
@@ -47,68 +47,114 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief 2-D convolution layer over planar CHW tensors.
+ *
+ * Buffers, weights and biases are caller-owned views configured before
+ * @c Create. See the Contract block above for layout, activation and
+ * step-order rules.
+ */
 typedef struct g_conv_t {
     // configuration (set before Create)
-    int l_id;
-    int in_c;
-    int in_h;
-    int in_w;
-    int out_c;
-    int kh;
-    int kw;
-    int sh;
-    int sw;
-    int ph;
-    int pw;
+    int l_id;  ///< Layer index.
+    int in_c;  ///< Number of input channels.
+    int in_h;  ///< Input height.
+    int in_w;  ///< Input width.
+    int out_c; ///< Number of output channels.
+    int kh;    ///< Kernel height.
+    int kw;    ///< Kernel width.
+    int sh;    ///< Vertical stride.
+    int sw;    ///< Horizontal stride.
+    int ph;    ///< Vertical padding.
+    int pw;    ///< Horizontal padding.
 
     // forward buffers (caller-owned views)
-    f_tensor_t x;     // input feature map (in_c x in_h x in_w)
-    f_tensor_t z;     // pre-activation output (out_c x out_h x out_w)
-    f_tensor_t y;     // activated output (out_c x out_h x out_w)
-    f_tensor_t dy_dz; // activation derivative (out_c x out_h x out_w)
+    f_tensor_t x;     ///< Input feature map (@c in_c x @c in_h x @c in_w).
+    f_tensor_t z;     ///< Pre-activation output (@c out_c x @c out_h x @c out_w).
+    f_tensor_t y;     ///< Activated output (@c out_c x @c out_h x @c out_w).
+    f_tensor_t dy_dz; ///< Activation derivative (@c out_c x @c out_h x @c out_w).
 
     // backward buffers (caller-owned views)
-    f_tensor_t de_dy; // dE/dy of this layer's output
-    f_tensor_t de_dx; // optional dE/dx of this layer's input
+    f_tensor_t de_dy; ///< dE/dy of this layer's output.
+    f_tensor_t de_dx; ///< Optional dE/dx of this layer's input.
 
     // parameters (caller-owned)
-    f_vector_t w;        // out_c * in_c * kh * kw
-    f_vector_t b;        // out_c
-    f_vector_t velocity; // optional momentum buffer (w.len), caller-owned
+    f_vector_t w;        ///< Weights, @c out_c * @c in_c * @c kh * @c kw entries.
+    f_vector_t b;        ///< Biases, @c out_c entries.
+    f_vector_t velocity; ///< Optional momentum buffer (@c w.len), caller-owned.
 
     // activation
-    g_act_func_type_t af_type;
-    g_act_func_args_t af_args;
-    g_act_func_call_t af_call; // resolved by Create
+    g_act_func_type_t af_type; ///< Elementwise activation type.
+    g_act_func_args_t af_args; ///< Activation arguments (for example alpha).
+    g_act_func_call_t af_call; ///< Resolved by Create.
 
     // learning-rate state (same heuristic as g_layer)
-    float lr;
-    float mse;
+    float lr;  ///< Learning rate (adjusted by Step_Adjust).
+    float mse; ///< Mean squared gradient de_dy (lr heuristic, not loss).
 
     // momentum / scheduling
-    float momentum;      // momentum coefficient in [0, 1)
-    float lr_base;       // > 0 enables the lr_base * lr_multiplier schedule
-    float lr_decay;      // multiplicative decay per sample (<= 1.0f)
-    float lr_multiplier; // running decay multiplier
+    float momentum;      ///< Momentum coefficient in [0, 1).
+    float lr_base;       ///< > 0 enables the lr_base * lr_multiplier schedule.
+    float lr_decay;      ///< Multiplicative decay per sample (<= 1.0f).
+    float lr_multiplier; ///< Running decay multiplier.
 
     // computed by Create (read-only afterwards)
-    int out_h;
-    int out_w;
+    int out_h; ///< Output height computed by Create.
+    int out_w; ///< Output width computed by Create.
 
     // functions
+    /**
+     * @brief Validate the layer and compute its output dimensions.
+     *
+     * @param[in,out] self  Linked convolution layer to create.
+     * @return true on success; false if validation fails.
+     */
     bool (*Create)(struct g_conv_t *self);
+    /**
+     * @brief Reset step state; releases no caller-owned buffers.
+     *
+     * @param[in,out] self  Layer to destroy. NULL is tolerated (no-op).
+     */
     void (*Destroy)(struct g_conv_t *self);
+    /**
+     * @brief Randomize weights (He or Xavier, by activation) and set biases.
+     *
+     * Also clears the momentum velocity buffer when present.
+     *
+     * @param[in,out] self  Safe convolution layer.
+     * @param[in]     bias  Constant bias value.
+     */
     void (*Init_Weights)(struct g_conv_t *self, float bias);
+    /**
+     * @brief Run the convolution forward pass and activation.
+     *
+     * @param[in,out] self  Convolution layer to evaluate.
+     */
     void (*Step_Forward)(struct g_conv_t *self);
+    /**
+     * @brief Propagate the output gradient into the input gradient buffer.
+     *
+     * @param[in,out] self  Convolution layer whose error is propagated.
+     */
     void (*Step_Errors)(struct g_conv_t *self);
+    /**
+     * @brief Adjust the learning rate from the gradient magnitude heuristic.
+     *
+     * @param[in,out] self  Convolution layer to adjust.
+     */
     void (*Step_Adjust)(struct g_conv_t *self);
+    /**
+     * @brief Apply the SGD (or momentum SGD) weight and bias updates.
+     *
+     * @param[in,out] self  Convolution layer to update.
+     */
     void (*Step_Backward)(struct g_conv_t *self);
 
     // intrinsic
-    bool _is_safe;
-    bool _fwd_done;
-    bool _err_done;
-    bool _adj_done;
+    bool _is_safe;  ///< Layer passed validation and Create.
+    bool _fwd_done; ///< Step_Forward ran since last Backward.
+    bool _err_done; ///< Step_Errors ran since last Forward.
+    bool _adj_done; ///< Step_Adjust ran since last Errors.
 } g_conv_t;
 
 // -----------------------------------------------------------------------------

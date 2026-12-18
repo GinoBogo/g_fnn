@@ -14,8 +14,8 @@
 
 #include "g_page.h" // f_tensor_t
 
-/*
- * Contract:
+/**
+ * @par Contract
  * - Call g_pool_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Configure the layer fields and buffers, then call
  *   Create().
@@ -35,40 +35,78 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief 2-D max-pooling layer over planar CHW tensors.
+ *
+ * Configure the geometry and buffer views before calling @c Create. Output
+ * sizes are computed by @c Create and are read-only afterwards. See the
+ * Contract block above for ownership and step-order rules.
+ */
 typedef struct g_pool_t {
     // configuration (set before Create)
-    int l_id;
-    int in_c;
-    int in_h;
-    int in_w;
-    int kh;
-    int kw;
-    int sh;
-    int sw;
+    int l_id; ///< Layer index.
+    int in_c; ///< Number of input channels.
+    int in_h; ///< Input height.
+    int in_w; ///< Input width.
+    int kh;   ///< Kernel height.
+    int kw;   ///< Kernel width.
+    int sh;   ///< Vertical stride.
+    int sw;   ///< Horizontal stride.
 
     // buffers (caller-owned views)
-    f_tensor_t x;      // input feature map (in_c x in_h x in_w)
-    f_tensor_t y;      // pooled output (in_c x out_h x out_w)
-    f_tensor_t de_dy;  // dE/dy of this layer's output
-    f_tensor_t de_dx;  // optional dE/dx of this layer's input
-    int       *argmax; // in_c * out_h * out_w winning input indices
+    f_tensor_t x;      ///< Input feature map (@c in_c x @c in_h x @c in_w).
+    f_tensor_t y;      ///< Pooled output (@c in_c x @c out_h x @c out_w).
+    f_tensor_t de_dy;  ///< dE/dy of this layer's output.
+    f_tensor_t de_dx;  ///< Optional dE/dx of this layer's input.
+    int       *argmax; ///< @c in_c * @c out_h * @c out_w winning input indices.
 
     // computed by Create (read-only afterwards)
-    int out_h;
-    int out_w;
+    int out_h; ///< Output height computed by Create.
+    int out_w; ///< Output width computed by Create.
 
     // functions
+    /**
+     * @brief Validate the layer and compute its output dimensions.
+     *
+     * @param[in,out] self  Linked pooling layer to create.
+     * @return true on success; false if validation fails.
+     */
     bool (*Create)(struct g_pool_t *self);
+    /**
+     * @brief Reset step state; releases no caller-owned buffers.
+     *
+     * @param[in,out] self  Layer to destroy. NULL is tolerated (no-op).
+     */
     void (*Destroy)(struct g_pool_t *self);
+    /**
+     * @brief Run the max-pooling forward pass.
+     *
+     * @param[in,out] self  Pooling layer to evaluate.
+     */
     void (*Step_Forward)(struct g_pool_t *self);
+    /**
+     * @brief Scatter the output gradient into the input gradient via argmax.
+     *
+     * @param[in,out] self  Pooling layer whose error is propagated.
+     */
     void (*Step_Errors)(struct g_pool_t *self);
+    /**
+     * @brief No-op learning-rate adjustment (pooling has no weights).
+     *
+     * @param[in,out] self  Pooling layer (unused).
+     */
     void (*Step_Adjust)(struct g_pool_t *self);
+    /**
+     * @brief Clear the pooling layer's step state (no weights to update).
+     *
+     * @param[in,out] self  Pooling layer to reset.
+     */
     void (*Step_Backward)(struct g_pool_t *self);
 
     // intrinsic
-    bool _is_safe;
-    bool _fwd_done;
-    bool _err_done;
+    bool _is_safe;  ///< Layer passed validation and Create.
+    bool _fwd_done; ///< Step_Forward ran since last Backward.
+    bool _err_done; ///< Step_Errors ran since last Forward.
 } g_pool_t;
 
 // -----------------------------------------------------------------------------

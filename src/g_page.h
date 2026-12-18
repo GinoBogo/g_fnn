@@ -14,15 +14,21 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief Plain float vector view over caller-owned storage.
+ */
 typedef struct f_vector_t {
-    float *ptr;
-    int    len;
+    float *ptr; ///< First element; may be NULL when @c len == 0.
+    int    len; ///< Number of elements.
 } f_vector_t;
 
+/**
+ * @brief Plain row-major matrix view over caller-owned storage.
+ */
 typedef struct f_matrix_t {
-    float *ptr;
-    int    row; // number of neurons in a layer
-    int    col; // number of weights per neuron
+    float *ptr; ///< First element; may be NULL when the matrix is empty.
+    int    row; ///< Number of neurons in a layer.
+    int    col; ///< Number of weights per neuron.
 } f_matrix_t;
 
 /**
@@ -32,10 +38,10 @@ typedef struct f_matrix_t {
  * @c ptr[(channel * h + row) * w + column]. The buffer is caller-owned.
  */
 typedef struct f_tensor_t {
-    float *ptr;
-    int    c; // number of channels
-    int    h; // number of rows
-    int    w; // number of columns
+    float *ptr; ///< First element; may be NULL when the tensor is empty.
+    int    c;   ///< Number of channels.
+    int    h;   ///< Number of rows.
+    int    w;   ///< Number of columns.
 } f_tensor_t;
 
 /*
@@ -49,25 +55,31 @@ typedef struct f_tensor_t {
  * VAE  - Variational Autoencoder
  */
 
+/**
+ * @brief Activation function identifier for a page/layer.
+ */
 typedef enum g_act_func_type_t {
-    LINEAR,     // for input layer (inputs value retaining)
-    TANH,       // for hidden layers (SFFN, RNN, LSTM)
-    RELU,       // for hidden layers (Deep FFN, CNN)
-    LEAKY_RELU, // for hidden layers (Deep FFN, CNN)
-    PRELU,      // for hidden layers (Deep FFN, CNN)
-    SWISH,      // for hidden layers (Deep FFN, CNN)
-    ELU,        // for hidden layers (Deep FFN, CNN)
-    SOFTPLUS,   // for hidden layers (BNN, GAN, VAE)
-    GELU,       // for hidden layers (Deep FFN, Transformer)
-    HARD_SWISH, // for hidden layers (CNN, mobile models)
-    SIGMOID,    // for output layer (binary classification)
-    SOFTMAX,    // for output layer (multi-class classification)
+    LINEAR,     ///< For input layer (inputs value retaining).
+    TANH,       ///< For hidden layers (SFFN, RNN, LSTM).
+    RELU,       ///< For hidden layers (Deep FFN, CNN).
+    LEAKY_RELU, ///< For hidden layers (Deep FFN, CNN).
+    PRELU,      ///< For hidden layers (Deep FFN, CNN).
+    SWISH,      ///< For hidden layers (Deep FFN, CNN).
+    ELU,        ///< For hidden layers (Deep FFN, CNN).
+    SOFTPLUS,   ///< For hidden layers (BNN, GAN, VAE).
+    GELU,       ///< For hidden layers (Deep FFN, Transformer).
+    HARD_SWISH, ///< For hidden layers (CNN, mobile models).
+    SIGMOID,    ///< For output layer (binary classification).
+    SOFTMAX,    ///< For output layer (multi-class classification).
     UNKNOWN = -1
 } g_act_func_type_t;
 
+/**
+ * @brief Loss function identifier selected on a network.
+ */
 typedef enum g_loss_type_t {
-    LOSS_MSE,          // mean squared error (current default)
-    LOSS_CROSS_ENTROPY // cross-entropy; pairs with SOFTMAX output
+    LOSS_MSE,          ///< Mean squared error (current default).
+    LOSS_CROSS_ENTROPY ///< Cross-entropy; pairs with SOFTMAX output.
 } g_loss_type_t;
 
 struct g_page_t; // forward declaration
@@ -84,39 +96,51 @@ struct g_page_t; // forward declaration
  */
 typedef void (*g_act_func_call_t)(struct g_page_t *page, int n_id);
 
+/**
+ * @brief Activation-function argument buffer view.
+ */
 typedef struct g_act_func_args_t {
-    float *ptr;
-    int    len;
+    float *ptr; ///< Activation parameters (for example alpha); may be NULL.
+    int    len; ///< Number of parameters in @c ptr.
 } g_act_func_args_t;
 
+/**
+ * @brief Per-layer page holding the neuron buffers and training state.
+ *
+ * Buffers are caller-owned views; the page does not allocate or free them.
+ * For SOFTMAX pages, @c af_args is layer-owned scratch with @c len >= 2.
+ */
 typedef struct g_page_t {
-    int l_id; // layer index
+    int l_id; ///< Layer index.
     // forward propagation
-    f_vector_t x; // X[neuron]
-    f_matrix_t w; // W[layer][neuron]
-    f_vector_t z; // Z[layer]
-    f_vector_t y; // Y[layer]
+    f_vector_t x; ///< X[neuron].
+    f_matrix_t w; ///< W[layer][neuron].
+    f_vector_t z; ///< Z[layer] pre-activation.
+    f_vector_t y; ///< Y[layer] activation output.
 
     // backward propagation
-    f_vector_t dy_dz; // dY/dZ[layer]
-    f_vector_t de_dy; // dE/dY[layer]
-    float      lr;    // learning rate (adjusted per layer by Step_Adjust)
-    float      mse;   // mean squared gradient de_dy (lr heuristic, not loss)
+    f_vector_t dy_dz; ///< dY/dZ[layer].
+    f_vector_t de_dy; ///< dE/dY[layer].
+    float      lr;    ///< Learning rate (adjusted per layer by Step_Adjust).
+    float      mse;   ///< Mean squared gradient de_dy (lr heuristic, not loss).
 
     // momentum / scheduling
-    f_matrix_t velocity; // momentum buffer, same shape as w
-    float      momentum; // momentum coefficient in [0, 1)
-    float      lr_base;  // base learning rate for scheduling
+    f_matrix_t velocity; ///< Momentum buffer, same shape as w.
+    float      momentum; ///< Momentum coefficient in [0, 1).
+    float      lr_base;  ///< Base learning rate for scheduling.
 
     // activation function
-    g_act_func_type_t af_type;
-    g_act_func_call_t af_call;
-    g_act_func_args_t af_args;
+    g_act_func_type_t af_type; ///< Activation function identifier.
+    g_act_func_call_t af_call; ///< Resolved activation callback.
+    g_act_func_args_t af_args; ///< Activation arguments.
 } g_page_t;
 
+/**
+ * @brief Array of pages.
+ */
 typedef struct g_pages_t {
-    g_page_t *ptr;
-    int       len;
+    g_page_t *ptr; ///< First page.
+    int       len; ///< Number of pages.
 } g_pages_t;
 
 // -----------------------------------------------------------------------------

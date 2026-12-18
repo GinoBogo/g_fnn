@@ -18,10 +18,16 @@
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
+/**
+ * @brief Single-neuron view over a shared page.
+ *
+ * A neuron computes one output from its row of @c page->w and its bias
+ * column, using the page's activation function.
+ */
 typedef struct g_neuron_t {
     // variables
-    int       n_id; // neuron index
-    g_page_t *page;
+    int       n_id; ///< Neuron index.
+    g_page_t *page; ///< Shared page owning the neuron buffers.
 
     // functions
     /**
@@ -42,12 +48,15 @@ typedef struct g_neuron_t {
     void (*Step_Forward_Y)(struct g_neuron_t *self);
 
     // intrinsic
-    bool _is_safe;
+    bool _is_safe; ///< Neuron passed validation and Create.
 } g_neuron_t;
 
+/**
+ * @brief Array of neurons (caller-owned storage).
+ */
 typedef struct g_neurons_t {
-    g_neuron_t *ptr;
-    int         len;
+    g_neuron_t *ptr; ///< First neuron.
+    int         len; ///< Number of neurons.
 } g_neurons_t;
 
 // -----------------------------------------------------------------------------
