@@ -28,7 +28,7 @@ copyable, and have no constructor/destructor overhead beyond the explicit
 
 **On-the-fly weight replacement.** All weights of a network can be replaced
 in place with `mlp.Set_Weights(...)`, `conv.Set_Weights(...)`, or
-`cnn.Set_Weights(...)`, or one layer at a time with `g_layer_set_weights` /
+`cnn.Set_Weights(...)`, or one layer at a time with `layer.Set_Weights(...)` /
 `mlp.Set_Layer_Weights(...)`. Updates require a sample boundary and an exact,
 finite weight layout; failed updates change nothing. This lets a ground station
 push new weights without reallocating or re-aliasing buffers.

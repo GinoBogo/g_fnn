@@ -493,7 +493,9 @@ static bool Get_Layer_Weights(const g_mlp_t *self, int layer_idx, float *dst, in
                   (layer_idx < self->layers.len);
 
     if (rvalue) {
-        rvalue = g_layer_get_weights(&self->layers.ptr[layer_idx], dst, count);
+        g_layer_t *layer = &self->layers.ptr[layer_idx];
+
+        rvalue = layer->Get_Weights(layer, dst, count);
     }
 
     return rvalue;
@@ -519,7 +521,9 @@ static bool Set_Layer_Weights(g_mlp_t *self, int layer_idx, const float *src, in
                   (layer_idx < self->layers.len);
 
     if (rvalue) {
-        rvalue = g_layer_set_weights(&self->layers.ptr[layer_idx], src, count);
+        g_layer_t *layer = &self->layers.ptr[layer_idx];
+
+        rvalue = layer->Set_Weights(layer, src, count);
     }
 
     return rvalue;

@@ -1835,28 +1835,28 @@ static void test_layer_get_set_weights(void) {
         src[i] = 0.25f * (float)(i + 1);
     }
 
-    CHECK(g_layer_set_weights(&layer, src, count), "layer hot: set");
+    CHECK(layer.Set_Weights(&layer, src, count), "layer hot: set");
     CHECK(memcmp(s.w, src, sizeof(float) * (size_t)count) == 0, "layer hot: weights set");
 
-    CHECK(g_layer_get_weights(&layer, dst, count), "layer hot: get");
+    CHECK(layer.Get_Weights(&layer, dst, count), "layer hot: get");
     CHECK(memcmp(dst, src, sizeof(float) * (size_t)count) == 0, "layer hot: get round trip");
 
     // velocity cleared
     page.velocity.ptr[0] = 0.5f;
-    CHECK(g_layer_set_weights(&layer, src, count), "layer hot: set clears velocity");
+    CHECK(layer.Set_Weights(&layer, src, count), "layer hot: set clears velocity");
     CHECK(page.velocity.ptr[0] == 0.0f, "layer hot: velocity cleared");
 
     // Save original weights for later failure test
     memcpy(snap, s.w, sizeof(float) * (size_t)count);
 
     // invalid arguments
-    CHECK(!g_layer_set_weights(&layer, NULL, count), "layer hot: NULL src rejected");
-    CHECK(!g_layer_set_weights(&layer, src, count - 1), "layer hot: wrong count rejected");
-    CHECK(!g_layer_get_weights(&layer, NULL, count), "layer hot: NULL dst rejected");
-    CHECK(!g_layer_get_weights(&layer, dst, count - 1), "layer hot: get wrong count rejected");
+    CHECK(!layer.Set_Weights(&layer, NULL, count), "layer hot: NULL src rejected");
+    CHECK(!layer.Set_Weights(&layer, src, count - 1), "layer hot: wrong count rejected");
+    CHECK(!layer.Get_Weights(&layer, NULL, count), "layer hot: NULL dst rejected");
+    CHECK(!layer.Get_Weights(&layer, dst, count - 1), "layer hot: get wrong count rejected");
 
     src[count - 1] = NAN;
-    CHECK(!g_layer_set_weights(&layer, src, count), "layer hot: non-finite rejected");
+    CHECK(!layer.Set_Weights(&layer, src, count), "layer hot: non-finite rejected");
     CHECK(memcmp(s.w, snap, sizeof(float) * (size_t)count) == 0, "layer hot: weights unchanged on failure");
 
     free(src);

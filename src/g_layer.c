@@ -423,6 +423,77 @@ static void Init_Weights(struct g_layer_t *self, float bias) {
 }
 
 /**
+ * @brief Copy this layer's weights into @p dst.
+ *
+ * Copies @c page->w row-major, with the bias in the last column of each row.
+ * Allowed mid-sample; requires a safe layer with a valid weight buffer.
+ *
+ * @param[in]  self   Safe layer.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal w.row * w.col.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe layer.
+ */
+static bool Get_Weights(const g_layer_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe && //
+                  (self->page != NULL) && (self->page->w.ptr != NULL);
+
+    if (rvalue) {
+        const int expected = self->page->w.row * self->page->w.col;
+
+        rvalue = (expected > 0) && (count == expected);
+
+        if (rvalue) {
+            memcpy(dst, self->page->w.ptr, (size_t)expected * sizeof(float));
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace this layer's weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary (all step-order flags
+ * clear). Validates @p src (non-NULL, exact count, all finite values) before
+ * copying into @c page->w. On success clears the momentum velocity buffer.
+ * On failure no weights are modified.
+ *
+ * @param[in,out] self   Layer to update.
+ * @param[in]     src    Source weights (same layout as Get_Weights).
+ * @param[in]     count  Source length in floats; must equal w.row * w.col.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+static bool Set_Weights(g_layer_t *self, const float *src, int count) {
+    bool rvalue = _layer_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = self->page->w.row * self->page->w.col;
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        const int expected = self->page->w.row * self->page->w.col;
+
+        memcpy(self->page->w.ptr, src, (size_t)expected * sizeof(float));
+
+        float *velocity = self->page->velocity.ptr;
+
+        if (velocity != NULL) {
+            const int v_len = self->page->velocity.row * self->page->velocity.col;
+
+            for (int i = 0; i < v_len; ++i) {
+                velocity[i] = 0.0f;
+            }
+        }
+    }
+
+    return rvalue;
+}
+
+/**
  * @brief Run this layer's forward pass (all Z, then all Y).
  *
  * For SOFTMAX pages the scratch values sum-exp (@c af_args.ptr[0]) and max-z
@@ -702,6 +773,8 @@ void g_layer_vtable(g_layer_t *self) {
         self->Create        = Create;
         self->Destroy       = Destroy;
         self->Init_Weights  = Init_Weights;
+        self->Get_Weights   = Get_Weights;
+        self->Set_Weights   = Set_Weights;
         self->Step_Forward  = Step_Forward;
         self->Step_Errors   = Step_Errors;
         self->Step_Adjust   = Step_Adjust;
@@ -861,74 +934,6 @@ bool g_layer_page_check(const g_page_t *page, int l_id) {
             rvalue = rvalue && (page->af_args.ptr != page->dy_dz.ptr);
             rvalue = rvalue && (page->af_args.ptr != page->de_dy.ptr);
             rvalue = rvalue && (page->af_args.ptr != page->velocity.ptr);
-        }
-    }
-
-    return rvalue;
-}
-
-/**
- * @brief Copy this layer's weights into @p dst.
- *
- * Copies @c page->w row-major, with the bias in the last column of each row.
- * Allowed mid-sample; requires a safe layer with a valid weight buffer.
- *
- * @param[in]  self   Safe layer.
- * @param[out] dst    Destination buffer; must be non-NULL.
- * @param[in]  count  Destination length in floats; must equal w.row * w.col.
- * @return true on success; false on invalid arguments, size mismatch or
- *         unsafe layer.
- */
-bool g_layer_get_weights(const g_layer_t *self, float *dst, int count) {
-    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
-
-    if (rvalue) {
-        const int expected = _layer_weights_count(self);
-
-        rvalue = (expected > 0) && (count == expected);
-
-        if (rvalue) {
-            memcpy(dst, self->page->w.ptr, (size_t)count * sizeof(float));
-        }
-    }
-
-    return rvalue;
-}
-
-/**
- * @brief Replace this layer's weights in place.
- *
- * Hot weight update: accepted only at a sample boundary (all step-order flags
- * clear). Validates @p src (non-NULL, exact count, all finite values) before
- * copying into @c page->w. On success clears the momentum velocity buffer.
- * On failure no weights are modified.
- *
- * @param[in,out] self   Layer to update.
- * @param[in]     src    Source weights (same layout as g_layer_get_weights).
- * @param[in]     count  Source length in floats; must equal w.row * w.col.
- * @return true on success; false on invalid arguments, unsafe point, size
- *         mismatch or non-finite source values.
- */
-bool g_layer_set_weights(g_layer_t *self, const float *src, int count) {
-    bool rvalue = _layer_update_safe(self) && (src != NULL);
-
-    if (rvalue) {
-        const int expected = _layer_weights_count(self);
-
-        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
-    }
-
-    if (rvalue) {
-        memcpy(self->page->w.ptr, src, (size_t)count * sizeof(float));
-
-        float *velocity = self->page->velocity.ptr;
-
-        if (velocity != NULL) {
-            const int v_len = self->page->velocity.row * self->page->velocity.col;
-
-            for (int i = 0; i < v_len; ++i) {
-                velocity[i] = 0.0f;
-            }
         }
     }
 

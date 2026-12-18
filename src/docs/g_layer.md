@@ -31,12 +31,13 @@ You can use it directly, but most of the time `g_mlp` manages layers for you.
 - `page`: the page (buffers + settings) used by this layer.
 - `neurons`: the neuron objects inside the layer.
 - `Create(...)`: creates neurons and connects the layer to a page.
+- `Destroy(...)`: detaches the layer and resets its state.
 - `Init_Weights(...)`: sets starting weights.
+- `Get_Weights(...)` / `Set_Weights(...)`: copy weights out or load new weights in.
 - `Step_Forward(...)`: computes layer outputs.
 - `Step_Errors(...)`: passes error information backward.
 - `Step_Adjust(...)`: adjusts learning rate using gradient information.
 - `Step_Backward(...)`: updates weights.
-- `g_layer_get_weights(...)` / `g_layer_set_weights(...)`: copy weights out or load new weights in.
 
 ## Small example (simplified)
 ```c
@@ -118,5 +119,5 @@ if (hidden.Create(&hidden, &p0, 0) && output.Create(&output, &p1, 1)) {
 - Call `g_layer_vtable()` before `Create()`.
 - Keep the page buffers valid while the layer is in use.
 - Run training steps in the correct order. Out-of-order calls are ignored.
-- `g_layer_set_weights()` only works at a safe point (sample boundary), and it checks the input values.
+- `Set_Weights()` only works at a safe point (sample boundary), and it checks the input values.
 - `Destroy()` frees internal layer-owned helper memory, but not your page buffers.
