@@ -10,51 +10,46 @@
 
 #include "g_random.h"
 
-// Variant for 32-bit microcontrollers of the Xoshiro256+ algorithm
+// Standard xoshiro256** (64-bit state, 32-bit public output).
 // Source: https://prng.di.unimi.it/
 
 // -----------------------------------------------------------------------------
 // SECTION: local helpers
 
-static uint32_t _state[8] = {0xBAD5EED1, //
-                             0x062081DE, //
-                             0xEAD3D6C8, //
-                             0x7F4A7C15, //
-                             0x3D627E37, //
-                             0xA5A5A5A5, //
-                             0x12345678, //
-                             0x87654321};
+static uint64_t _state[4] = {0xBAD5EED1062081DEULL, //
+                             0xEAD3D6C87F4A7C15ULL, //
+                             0x3D627E37A5A5A5A5ULL, //
+                             0x1234567887654321ULL};
 
 /**
- * @brief Rotate a 32-bit word left by @p k bits.
+ * @brief Rotate a 64-bit word left by @p k bits.
  *
  * @param[in] x  Value to rotate.
- * @param[in] k  Rotation amount; precondition 0 < k < 32.
- * @return (@c x << k) | (@c x >> (32 - k)).
+ * @param[in] k  Rotation amount; precondition 0 < k < 64.
+ * @return (@c x << k) | (@c x >> (64 - k)).
  */
-static inline uint32_t _rotate_left(uint32_t x, int k) {
-    return (x << k) | (x >> (32 - k));
+static inline uint64_t _rotate_left(uint64_t x, int k) {
+    return (x << k) | (x >> (64 - k));
 }
 
-// splitmix32: expands a single seed into well-distributed 32-bit words.
-// Unlike a bare xorshift, seed == 0 does not degenerate to zero.
 /**
- * @brief Advance a splitmix32 state by one step and return a mixed word.
+ * @brief Advance a splitmix64 state by one step and return a mixed word.
  *
  * Used by g_random_seed() to expand a single seed into well-distributed
- * generator state words.
+ * generator state words. Unlike a bare xorshift, seed == 0 does not degenerate
+ * to zero.
  *
  * @param[in,out] state  Running seed state; advanced by the golden-ratio
- *                       increment 0x9E3779B9 on each call.
- * @return The next mixed 32-bit word.
+ *                       increment 0x9E3779B97F4A7C15 on each call.
+ * @return The next mixed 64-bit word.
  */
-static uint32_t _splitmix32(uint32_t *state) {
-    uint32_t z = (*state += 0x9E3779B9u);
+static uint64_t _splitmix64(uint64_t *state) {
+    uint64_t z = (*state += 0x9E3779B97F4A7C15ULL);
 
-    z = (z ^ (z >> 16)) * 0x21F0AAADu;
-    z = (z ^ (z >> 15)) * 0x735A2D97u;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
 
-    return z ^ (z >> 15);
+    return z ^ (z >> 31);
 }
 
 // -----------------------------------------------------------------------------
@@ -63,21 +58,22 @@ static uint32_t _splitmix32(uint32_t *state) {
 /**
  * @brief Seed the global pseudo-random generator.
  *
- * Expands @p seed into the full generator state with splitmix32 and discards
+ * Expands @p seed into the full generator state with splitmix64 and discards
  * the first 16 outputs so early values are well distributed. Seed 0 is valid
  * and does not produce a degenerate stream.
  *
  * @param[in] seed  Initial seed value.
  *
  * @note The generator state is process-wide global state, shared by all callers
- *       and not thread-safe.
+ *       and not thread-safe. Use one generator per thread (thread-local state)
+ *       or serialize calls with a mutex.
  */
 void g_random_seed(uint32_t seed) {
-    uint32_t s        = seed;
+    uint64_t s        = (uint64_t)seed;
     int      all_zero = 1;
 
-    for (int i = 0; i < 8; i++) {
-        _state[i] = _splitmix32(&s);
+    for (int i = 0; i < 4; ++i) {
+        _state[i] = _splitmix64(&s);
 
         if (_state[i] != 0u) {
             all_zero = 0;
@@ -85,11 +81,11 @@ void g_random_seed(uint32_t seed) {
     }
 
     if (all_zero) {
-        _state[0] = 0x9E3779B9u; // xoshiro state must not be all zero
+        _state[0] = 0x9E3779B97F4A7C15ULL; // xoshiro state must not be all zero
     }
 
     // Discard the first few values to improve randomness
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 16; ++i) {
         (void)g_random_next();
     }
 }
@@ -97,29 +93,25 @@ void g_random_seed(uint32_t seed) {
 /**
  * @brief Return the next pseudo-random 32-bit unsigned integer.
  *
- * Advances the global xoshiro256-variant state by one step.
+ * Advances the global xoshiro256** state by one step and returns the upper 32
+ * bits of the 64-bit result.
  *
  * @return The next 32-bit pseudo-random value.
  *
  * @note Not thread-safe or reentrant (single global state).
  */
 uint32_t g_random_next(void) {
-    const uint32_t r = _rotate_left(_state[1] * 5, 7) * 9;
-    const uint32_t t = _state[1] << 9;
+    const uint64_t result = _rotate_left(_state[1] * 5, 7) * 9;
+    const uint64_t t      = _state[1] << 17;
 
     _state[2] ^= _state[0];
-    _state[5] += _state[1]; // use ADD instead of XOR
+    _state[3] ^= _state[1];
     _state[1] ^= _state[2];
-    _state[7] ^= _state[3];
-    _state[3] += _state[4]; // use ADD instead of XOR
-    _state[4] ^= _state[5];
-    _state[0] ^= _state[6];
-    _state[6] ^= _state[7];
+    _state[0] ^= _state[3];
+    _state[2] ^= t;
+    _state[3] = _rotate_left(_state[3], 45);
 
-    _state[6] ^= t;
-    _state[2] = _rotate_left(_state[2], 11);
-
-    return r;
+    return (uint32_t)(result >> 32);
 }
 
 /**

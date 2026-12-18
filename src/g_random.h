@@ -1,7 +1,7 @@
 /**
  * @file g_random.h
- * @brief Global 32-bit pseudo-random generator (xoshiro256 variant) used for
- *        weight initialization.
+ * @brief Global 32-bit pseudo-random generator (xoshiro256**) used for weight
+ *        initialization.
  *
  * @date April, 2025
  *
@@ -19,21 +19,23 @@
 /**
  * @brief Seed the global pseudo-random generator.
  *
- * Expands @p seed into the full generator state with splitmix32 and discards
+ * Expands @p seed into the full generator state with splitmix64 and discards
  * the first 16 outputs so early values are well distributed. Seed 0 is valid
  * and does not produce a degenerate stream.
  *
  * @param[in] seed  Initial seed value.
  *
  * @note The generator state is process-wide global state, shared by all callers
- *       and not thread-safe.
+ *       and not thread-safe. Use one generator per thread (thread-local state)
+ *       or serialize calls with a mutex.
  */
 void g_random_seed(uint32_t seed);
 
 /**
  * @brief Return the next pseudo-random 32-bit unsigned integer.
  *
- * Advances the global xoshiro256-variant state by one step.
+ * Advances the global xoshiro256** state by one step and returns the upper 32
+ * bits of the 64-bit result.
  *
  * @return The next 32-bit pseudo-random value.
  *

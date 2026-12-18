@@ -387,7 +387,7 @@ static void Step_Forward(struct g_layer_t *self) {
 
             self->page->af_args.ptr[0] = sum_exp;
             self->page->af_args.ptr[1] = Z_max;
-            self->page->af_args.len    = 2;
+            // Keep the caller's len: only ptr[0]/ptr[1] are layer scratch.
         }
 
         for (int j = 0; j < P; ++j) {
@@ -621,15 +621,15 @@ void g_layer_vtable(g_layer_t *self) {
  * @c dy_dz, @c de_dy, @c af_args and any @c w row; @c x.len > 0; @c w.col ==
  * x.len + 1 (bias in the last column); @c w.row == z.len == y.len > 0; @c
  * dy_dz.len == z.len; @c de_dy.len == y.len; known activation type; finite,
- * non-negative @c lr and @c mse; and the per-activation @c af_args requirements
- * (LEAKY_RELU/ELU: len >= 1, PRELU: len == y.len, SOFTMAX: len >= 2, always
- * with a non-NULL pointer).
+ * non-negative @c lr and @c mse; finite @c momentum in [0, 1); and the
+ * per-activation @c af_args requirements (LEAKY_RELU/ELU: len >= 1, PRELU:
+ * len == y.len, SOFTMAX: len >= 2, always with a non-NULL pointer).
  *
  * @param[in] page  Page to validate.
  * @param[in] l_id  Expected layer index.
  * @return true if and only if every invariant holds.
  */
-bool g_layer_page_check(g_page_t *page, int l_id) {
+bool g_layer_page_check(const g_page_t *page, int l_id) {
     bool rvalue = page != NULL;
 
     if (rvalue) {
@@ -719,6 +719,7 @@ bool g_layer_page_check(g_page_t *page, int l_id) {
             rvalue = rvalue && (page->y.len > 0);
             rvalue = rvalue && isfinite(page->lr) && (page->lr >= 0.0f);
             rvalue = rvalue && isfinite(page->mse) && (page->mse >= 0.0f);
+            rvalue = rvalue && isfinite(page->momentum) && (page->momentum >= 0.0f) && (page->momentum < 1.0f);
         }
 
         if (rvalue) {

@@ -27,6 +27,7 @@
  *   Out-of-order calls are no-ops (tracked by the _*_done flags below).
  * - For SOFTMAX pages, page->af_args is layer-owned scratch:
  *     af_args.ptr[0] = sum of exp(z - max), af_args.ptr[1] = max(z), len >= 2.
+ *   The forward pass writes only ptr[0]/ptr[1] and preserves the caller's len.
  * - The bias of neuron j is the last column of its weight row: W[j][fan_in].
  * - Hot weight updates use g_layer_get_weights()/g_layer_set_weights(); set
  *   is accepted only at a sample boundary, validates size and finite values,
@@ -107,15 +108,15 @@ extern void g_layer_vtable(g_layer_t *self);
  * @c dy_dz, @c de_dy, @c af_args and any @c w row; @c x.len > 0; @c w.col ==
  * x.len + 1 (bias in the last column); @c w.row == z.len == y.len > 0; @c
  * dy_dz.len == z.len; @c de_dy.len == y.len; known activation type; finite,
- * non-negative @c lr and @c mse; and the per-activation @c af_args requirements
- * (LEAKY_RELU/ELU: len >= 1, PRELU: len == y.len, SOFTMAX: len >= 2, always
- * with a non-NULL pointer).
+ * non-negative @c lr and @c mse; finite @c momentum in [0, 1); and the
+ * per-activation @c af_args requirements (LEAKY_RELU/ELU: len >= 1, PRELU:
+ * len == y.len, SOFTMAX: len >= 2, always with a non-NULL pointer).
  *
  * @param[in] page  Page to validate.
  * @param[in] l_id  Expected layer index.
  * @return true if and only if every invariant holds.
  */
-extern bool g_layer_page_check(g_page_t *page, int l_id);
+extern bool g_layer_page_check(const g_page_t *page, int l_id);
 
 /**
  * @brief Copy this layer's weights into @p dst.

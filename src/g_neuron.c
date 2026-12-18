@@ -613,5 +613,40 @@ g_act_func_call_t g_activation_resolve(g_act_func_type_t af_type) {
     return rvalue;
 }
 
+/**
+ * @brief Apply an activation callback to a flat output buffer.
+ *
+ * Builds a temporary page view over the flat buffers and dispatches to the
+ * resolved activation callback. Used by convolution layers so they do not
+ * need to know the layout of g_page_t.
+ *
+ * @param[in]     af_call  Resolved activation callback (non-NULL).
+ * @param[in]     af_args  Activation arguments (LEAKY_RELU/ELU alpha).
+ * @param[in]     z        Pre-activation buffer, @p n elements.
+ * @param[in,out] y        Output buffer, @p n elements.
+ * @param[in,out] dy_dz    Derivative buffer, @p n elements.
+ * @param[in]     n        Number of elements (must be > 0).
+ */
+void g_activation_apply(g_act_func_call_t af_call, g_act_func_args_t af_args, float *z, float *y, float *dy_dz, int n) {
+    if ((af_call == NULL) || (z == NULL) || (y == NULL) || (dy_dz == NULL) || (n <= 0)) {
+        return;
+    }
+
+    g_page_t page;
+    g_page_reset(&page);
+    page.af_args   = af_args;
+    page.af_call   = af_call;
+    page.z.ptr     = z;
+    page.z.len     = n;
+    page.y.ptr     = y;
+    page.y.len     = n;
+    page.dy_dz.ptr = dy_dz;
+    page.dy_dz.len = n;
+
+    for (int i = 0; i < n; ++i) {
+        af_call(&page, i);
+    }
+}
+
 // -----------------------------------------------------------------------------
 // End of File

@@ -51,8 +51,9 @@ static void _unsafe_reset(g_conv_t *self) {
     self->de_dx = (f_tensor_t){NULL, 0, 0, 0};
 
     // parameters
-    self->w = (f_vector_t){NULL, 0};
-    self->b = (f_vector_t){NULL, 0};
+    self->w        = (f_vector_t){NULL, 0};
+    self->b        = (f_vector_t){NULL, 0};
+    self->velocity = (f_vector_t){NULL, 0};
 
     // activation
     self->af_type     = UNKNOWN;
@@ -63,6 +64,12 @@ static void _unsafe_reset(g_conv_t *self) {
     // learning-rate state
     self->lr  = 0.0f;
     self->mse = 0.0f;
+
+    // momentum / scheduling
+    self->momentum      = 0.0f;
+    self->lr_base       = 0.0f;
+    self->lr_decay      = 1.0f;
+    self->lr_multiplier = 1.0f;
 
     // computed
     self->out_h = 0;
@@ -167,33 +174,15 @@ static bool _no_alias(const float *const *ptrs, int n) {
 /**
  * @brief Apply this layer's activation elementwise to all output elements.
  *
- * Builds a stack g_page_t view over the flat z/y/dy_dz buffers and dispatches
- * to the resolved activation callback.
+ * Delegates to the shared g_neuron activation helper; the convolution layer
+ * only passes its flat buffers and never touches g_page_t internals.
  *
  * @param[in,out] self  Safe convolution layer.
  */
 static void _apply_activation(g_conv_t *self) {
     const int n = f_tensor_len(&self->y);
 
-    if ((n <= 0) || (self->af_call == NULL)) {
-        return;
-    }
-
-    g_page_t page;
-    g_page_reset(&page);
-    page.af_type   = self->af_type;
-    page.af_call   = self->af_call;
-    page.af_args   = self->af_args;
-    page.z.ptr     = self->z.ptr;
-    page.z.len     = n;
-    page.y.ptr     = self->y.ptr;
-    page.y.len     = n;
-    page.dy_dz.ptr = self->dy_dz.ptr;
-    page.dy_dz.len = n;
-
-    for (int i = 0; i < n; ++i) {
-        page.af_call(&page, i);
-    }
+    g_activation_apply(self->af_call, self->af_args, self->z.ptr, self->y.ptr, self->dy_dz.ptr, n);
 }
 
 /**
@@ -341,6 +330,13 @@ static void Init_Weights(struct g_conv_t *self, float bias) {
 
         for (int o = 0; o < self->out_c; ++o) {
             self->b.ptr[o] = bias;
+        }
+
+        // zero the momentum buffer after re-initializing weights
+        if (self->velocity.ptr != NULL) {
+            for (int i = 0; i < self->velocity.len; ++i) {
+                self->velocity.ptr[i] = 0.0f;
+            }
         }
     }
 }
@@ -513,10 +509,13 @@ static void Step_Adjust(struct g_conv_t *self) {
 }
 
 /**
- * @brief Apply this layer's SGD weight and bias updates.
+ * @brief Apply this layer's SGD (optionally momentum) weight and bias updates.
  *
- * Computes dE/dz = de_dy * dy_dz and subtracts lr times the accumulated
- * gradient from every weight and bias. Clears all step flags on completion.
+ * Computes dE/dz = de_dy * dy_dz and subtracts the update from every weight
+ * and bias. Weights use momentum SGD when a caller-owned @c velocity buffer of
+ * the right length is present, and plain SGD otherwise. Bias updates always use
+ * plain SGD (the velocity buffer covers @c w only). Clears all step flags on
+ * completion.
  *
  * @param[in,out] self  Convolution layer to update.
  */
@@ -527,6 +526,7 @@ static void Step_Backward(struct g_conv_t *self) {
         const float *dY_dZ = self->dy_dz.ptr;
         float       *W     = self->w.ptr;
         float       *B     = self->b.ptr;
+        float       *V     = self->velocity.ptr;
         const float  lr    = self->lr;
 
         if ((X == NULL) ||     //
@@ -536,6 +536,8 @@ static void Step_Backward(struct g_conv_t *self) {
             (B == NULL)) {
             return;
         }
+
+        const bool use_momentum = (V != NULL) && (self->velocity.len == self->w.len);
 
         for (int o = 0; o < self->out_c; ++o) {
             float bias_grad = 0.0f;
@@ -577,7 +579,13 @@ static void Step_Backward(struct g_conv_t *self) {
                         }
 
                         const int w_idx = (((o * self->in_c + i) * self->kh + ky) * self->kw) + kx;
-                        W[w_idx] -= lr * grad;
+
+                        if (use_momentum) {
+                            V[w_idx] = (self->momentum * V[w_idx]) + (lr * grad);
+                            W[w_idx] -= V[w_idx];
+                        } else {
+                            W[w_idx] -= lr * grad;
+                        }
                     }
                 }
             }
@@ -661,6 +669,10 @@ bool g_conv_check(const g_conv_t *self) {
 
         rvalue = (self->w.ptr != NULL) && (self->w.len == w_len);
         rvalue = rvalue && (self->b.ptr != NULL) && (self->b.len == self->out_c);
+
+        if (self->velocity.ptr != NULL) {
+            rvalue = rvalue && (self->velocity.len == w_len);
+        }
     }
 
     if (rvalue) {
@@ -675,10 +687,16 @@ bool g_conv_check(const g_conv_t *self) {
     if (rvalue) {
         rvalue = isfinite(self->lr) && (self->lr >= 0.0f);
         rvalue = rvalue && isfinite(self->mse) && (self->mse >= 0.0f);
+
+        // momentum / scheduling state
+        rvalue = rvalue && isfinite(self->momentum) && (self->momentum >= 0.0f) && (self->momentum < 1.0f);
+        rvalue = rvalue && isfinite(self->lr_base) && (self->lr_base >= 0.0f);
+        rvalue = rvalue && isfinite(self->lr_decay) && (self->lr_decay > 0.0f) && (self->lr_decay <= 1.0f);
+        rvalue = rvalue && isfinite(self->lr_multiplier) && (self->lr_multiplier >= 0.0f);
     }
 
     if (rvalue) {
-        const float *ptrs[9];
+        const float *ptrs[10];
         int          n = 0;
 
         ptrs[n++] = self->x.ptr;
@@ -691,6 +709,10 @@ bool g_conv_check(const g_conv_t *self) {
 
         if (self->de_dx.ptr != NULL) {
             ptrs[n++] = self->de_dx.ptr;
+        }
+
+        if (self->velocity.ptr != NULL) {
+            ptrs[n++] = self->velocity.ptr;
         }
 
         if (((self->af_type == LEAKY_RELU) || (self->af_type == ELU)) && (self->af_args.ptr != NULL)) {
@@ -757,6 +779,13 @@ bool g_conv_set_weights(g_conv_t *self, const float *src, int count) {
     if (rvalue) {
         memcpy(self->w.ptr, src, (size_t)self->w.len * sizeof(float));
         memcpy(self->b.ptr, src + self->w.len, (size_t)self->b.len * sizeof(float));
+
+        // clear the momentum buffer after a hot weight update
+        if (self->velocity.ptr != NULL) {
+            for (int i = 0; i < self->velocity.len; ++i) {
+                self->velocity.ptr[i] = 0.0f;
+            }
+        }
     }
 
     return rvalue;

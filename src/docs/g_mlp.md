@@ -29,8 +29,8 @@ This is the main module for classic FNN/MLP-style models in this library.
 ## Main parts
 - `pages`: the pages used by the network.
 - `layers`: the created layers.
-- `loss_type`: loss function setting (for example MSE or cross-entropy).
-- `lr_decay`, `lr_multiplier`, `epochs_trained`: learning-rate schedule state.
+- `loss_type`: loss function setting (`LOSS_MSE`, or `LOSS_CROSS_ENTROPY` with a SOFTMAX output layer).
+- `lr_decay`, `lr_multiplier`, `samples_trained`: learning-rate schedule state (one step per sample).
 - `Create(...)`: builds layers and checks page chaining.
 - `Init_Weights_Seeded(...)`: sets starting weights in a repeatable way.
 - `Step_Forward/Errors/Adjust/Backward`: training/inference steps.

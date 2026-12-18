@@ -1124,6 +1124,192 @@ static void test_hybrid_model(void) {
     hybrid_fixture_free(&f);
 }
 
+static void test_conv_momentum(void) {
+    ConvFixture f;
+
+    conv_fixture_setup(&f, 1, 3, 3, 1, 3, 3, 1, 1, 0, 0, LINEAR, 1.0f, false);
+
+    const int n_w = f.conv.w.len; // 9
+    float    *vel = alloc_f(n_w);
+
+    f.conv.velocity = (f_vector_t){vel, n_w};
+    f.conv.momentum = 0.5f;
+
+    CHECK(f.conv.Create(&f.conv), "conv momentum: create with velocity");
+    CHECK(f.conv._is_safe, "conv momentum: safe");
+
+    for (int i = 0; i < 9; ++i) {
+        f.x[i] = 0.1f * (float)(i + 1);
+        f.w[i] = 0.05f * (float)(i - 4);
+    }
+    f.b[0] = 0.01f;
+
+    f.dedy[0] = 0.35f;
+
+    float w_old[9];
+    float b_old[1];
+    memcpy(w_old, f.w, sizeof(w_old));
+    memcpy(b_old, f.b, sizeof(b_old));
+
+    // First run: velocity starts at zero, so v = lr * grad and W -= v.
+    f.conv.Step_Forward(&f.conv);
+    f.conv.Step_Errors(&f.conv);
+    f.conv._adj_done = true;
+    f.conv.Step_Backward(&f.conv);
+
+    float grad[9];
+    for (int i = 0; i < n_w; ++i) {
+        grad[i] = (w_old[i] - f.w[i]) / 1.0f;
+    }
+    const float b_grad = (b_old[0] - f.b[0]) / 1.0f;
+
+    CHECK(fabsf(f.b[0] - (b_old[0] - b_grad)) < 1e-5f, "conv momentum: bias uses plain SGD");
+
+    // Same run again with a zero velocity buffer: identical update.
+    memcpy(f.w, w_old, sizeof(w_old));
+    memcpy(f.b, b_old, sizeof(b_old));
+    for (int i = 0; i < n_w; ++i) {
+        vel[i] = 0.0f;
+    }
+
+    f.conv.Step_Forward(&f.conv);
+    f.conv.Step_Errors(&f.conv);
+    f.conv._adj_done = true;
+    f.conv.Step_Backward(&f.conv);
+
+    int mismatch = 0;
+    for (int i = 0; i < n_w; ++i) {
+        if (fabsf(f.w[i] - (w_old[i] - grad[i])) > 1e-5f) {
+            mismatch++;
+        }
+    }
+    CHECK(mismatch == 0, "conv momentum: zero velocity matches plain SGD");
+
+    // Third run with a seeded velocity: v = momentum * v_old + lr * grad.
+    memcpy(f.w, w_old, sizeof(w_old));
+    memcpy(f.b, b_old, sizeof(b_old));
+    for (int i = 0; i < n_w; ++i) {
+        vel[i] = 0.5f;
+    }
+
+    f.conv.Step_Forward(&f.conv);
+    f.conv.Step_Errors(&f.conv);
+    f.conv._adj_done = true;
+    f.conv.Step_Backward(&f.conv);
+
+    mismatch = 0;
+    for (int i = 0; i < n_w; ++i) {
+        const float expect_v = (0.5f * 0.5f) + grad[i];
+        const float expect_w = w_old[i] - expect_v;
+
+        if ((fabsf(vel[i] - expect_v) > 1e-5f) || (fabsf(f.w[i] - expect_w) > 1e-5f)) {
+            mismatch++;
+        }
+    }
+    CHECK(mismatch == 0, "conv momentum: velocity accumulation matches formula");
+
+    // Hot weight updates clear the velocity buffer.
+    float src[10];
+    for (int i = 0; i < 10; ++i) {
+        src[i] = 0.01f * (float)(i + 1);
+    }
+    CHECK(g_conv_set_weights(&f.conv, src, 10), "conv momentum: hot set");
+    int nonzero = 0;
+    for (int i = 0; i < n_w; ++i) {
+        if (vel[i] != 0.0f) {
+            nonzero++;
+        }
+    }
+    CHECK(nonzero == 0, "conv momentum: hot set clears velocity");
+
+    free_f(vel);
+    conv_fixture_free(&f);
+}
+
+static void test_conv_momentum_validation(void) {
+    {
+        ConvFixture f;
+
+        conv_fixture_setup(&f, 1, 2, 2, 1, 2, 2, 1, 1, 0, 0, LINEAR, 0.01f, false);
+        f.conv.momentum = -0.1f;
+        CHECK(!f.conv.Create(&f.conv), "conv momentum val: negative rejected");
+        conv_fixture_free(&f);
+    }
+
+    {
+        ConvFixture f;
+
+        conv_fixture_setup(&f, 1, 2, 2, 1, 2, 2, 1, 1, 0, 0, LINEAR, 0.01f, false);
+        f.conv.momentum = 1.0f;
+        CHECK(!f.conv.Create(&f.conv), "conv momentum val: 1.0 rejected");
+        conv_fixture_free(&f);
+    }
+
+    {
+        ConvFixture f;
+
+        conv_fixture_setup(&f, 1, 2, 2, 1, 2, 2, 1, 1, 0, 0, LINEAR, 0.01f, false);
+        f.conv.momentum = NAN;
+        CHECK(!f.conv.Create(&f.conv), "conv momentum val: NaN rejected");
+        conv_fixture_free(&f);
+    }
+
+    {
+        ConvFixture f;
+
+        conv_fixture_setup(&f, 1, 2, 2, 1, 2, 2, 1, 1, 0, 0, LINEAR, 0.01f, false);
+        float *vel      = alloc_f(f.conv.w.len + 1);
+        f.conv.velocity = (f_vector_t){vel, f.conv.w.len + 1};
+        f.conv.momentum = 0.5f;
+        CHECK(!f.conv.Create(&f.conv), "conv momentum val: bad velocity length rejected");
+        conv_fixture_free(&f);
+        free_f(vel);
+    }
+}
+
+static void test_cnn_conv_lr_schedule(void) {
+    HybridFixture f;
+
+    CHECK(hybrid_fixture_create(&f), "cnn lr: create");
+
+    // Keep the scheduled lr below the heuristic's 0.1 clamp so the schedule
+    // value is observable (with only the ±0.0001/0.0005 heuristic delta).
+    f.conv.lr_base       = 0.08f;
+    f.conv.lr_decay      = 0.5f;
+    f.conv.lr_multiplier = 1.0f;
+    f.conv.lr            = 0.08f;
+
+    for (int i = 0; i < 16; ++i) {
+        f.input[i] = 0.05f * (float)((i % 5) + 1);
+    }
+    f.target[0] = 1.0f;
+    f.target[1] = 0.0f;
+
+    f_vector_t target = {f.target, 2};
+
+    f.cnn.Step_Forward(&f.cnn);
+    f.cnn.Step_Errors(&f.cnn, &target);
+    f.cnn.Step_Adjust(&f.cnn);
+
+    // Schedule sets lr = lr_base * lr_multiplier, then the local heuristic
+    // adds at most +0.0005 (or -0.0001) before clamping.
+    CHECK(fabsf(f.conv.lr - 0.08f) <= 0.0005f + 1e-6f, "cnn lr: conv uses lr_base schedule");
+    CHECK(fabsf(f.conv.lr_multiplier - 0.5f) < 1e-6f, "cnn lr: conv multiplier decayed once");
+
+    f.cnn.Step_Backward(&f.cnn);
+
+    f.cnn.Step_Forward(&f.cnn);
+    f.cnn.Step_Errors(&f.cnn, &target);
+    f.cnn.Step_Adjust(&f.cnn);
+
+    CHECK(fabsf(f.conv.lr - 0.04f) <= 0.0005f + 1e-6f, "cnn lr: conv schedule decays per sample");
+    CHECK(fabsf(f.conv.lr_multiplier - 0.25f) < 1e-6f, "cnn lr: conv multiplier decays again");
+
+    f.cnn.Step_Backward(&f.cnn);
+
+    hybrid_fixture_free(&f);
+}
+
 static void test_hot_weight_update_cnn(void) {
     // Convolution layer get/set
     {
@@ -1239,6 +1425,9 @@ int main(void) {
     test_pool_gradient();
     test_pool_validation();
     test_hybrid_model();
+    test_conv_momentum();
+    test_conv_momentum_validation();
+    test_cnn_conv_lr_schedule();
     test_hot_weight_update_cnn();
 
     printf("%d checks, %d failures\n", g_checks, g_failures);

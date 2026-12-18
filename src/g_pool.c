@@ -153,7 +153,9 @@ static void Destroy(struct g_pool_t *self) {
  *
  * Per channel and output position, selects the maximum value over the
  * (unpadded) pooling window; ties resolve to the first element in row-major
- * window order and its flattened input index is stored in @c argmax.
+ * window order and its flattened input index is stored in @c argmax. A window
+ * with no in-bounds element (unreachable with validated geometry) stores
+ * @c Y = 0 and @c argmax = -1.
  *
  * @param[in,out] self  Pooling layer to evaluate.
  */
@@ -201,7 +203,7 @@ static void Step_Forward(struct g_pool_t *self) {
 
                     const int y_idx = ((c * self->out_h + oy) * self->out_w) + ox;
                     Y[y_idx]        = first ? 0.0f : best_val;
-                    arg[y_idx]      = best_idx;
+                    arg[y_idx]      = first ? -1 : best_idx; // empty window: invalid index
                 }
             }
         }

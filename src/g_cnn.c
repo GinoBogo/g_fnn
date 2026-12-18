@@ -167,7 +167,6 @@ static bool _dense_input_grad(const g_page_t *page, float *out) {
         const int  P           = page->y.len;
         const int  N           = page->x.len;
         const bool is_softmax  = page->af_type == SOFTMAX;
-        f_matrix_t mat         = page->w;
         float      softmax_sum = 0.0f;
 
         if (is_softmax) {
@@ -180,7 +179,7 @@ static bool _dense_input_grad(const g_page_t *page, float *out) {
             float acc = 0.0f;
 
             for (int j = 0; j < P; ++j) {
-                float *Wj = f_matrix_row(&mat, j);
+                float *Wj = f_matrix_row(&page->w, j);
 
                 if (Wj == NULL) {
                     continue;
@@ -533,6 +532,11 @@ static void Step_Errors(struct g_cnn_t *self, f_vector_t *actual_outputs) {
 /**
  * @brief Adjust the dense head and stage learning rates.
  *
+ * The dense head applies its own lr_base * lr_multiplier schedule. Convolution
+ * stages with @c lr_base > 0 apply the same schedule before their local
+ * heuristic and decay @c lr_multiplier afterwards; stages with @c lr_base == 0
+ * keep the legacy heuristic-only behavior.
+ *
  * @param[in,out] self  Runner to adjust.
  */
 static void Step_Adjust(struct g_cnn_t *self) {
@@ -541,7 +545,17 @@ static void Step_Adjust(struct g_cnn_t *self) {
 
         for (int k = 0; k < self->stages_len; ++k) {
             if (self->stages[k].kind == G_CNN_CONV) {
-                self->stages[k].u.conv->Step_Adjust(self->stages[k].u.conv);
+                g_conv_t *conv = self->stages[k].u.conv;
+
+                if (conv->lr_base > 0.0f) {
+                    conv->lr = conv->lr_base * conv->lr_multiplier;
+                }
+
+                conv->Step_Adjust(conv);
+
+                if (conv->lr_base > 0.0f) {
+                    conv->lr_multiplier *= conv->lr_decay;
+                }
             } else {
                 self->stages[k].u.pool->Step_Adjust(self->stages[k].u.pool);
             }

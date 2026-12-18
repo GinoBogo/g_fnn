@@ -29,7 +29,7 @@
  *         is NULL, or @p row is out of range (@c row < 0, @c row >= mat->row,
  *         or @c mat->col <= 0).
  */
-float *f_matrix_row(f_matrix_t *mat, int row) {
+float *f_matrix_row(const f_matrix_t *mat, int row) {
     float *rvalue = NULL;
 
     if ((mat != NULL) && (mat->ptr != NULL)) {
@@ -57,7 +57,7 @@ float *f_matrix_row(f_matrix_t *mat, int row) {
  * @return Pointer to the element, or NULL if @p mat or @c mat->ptr is NULL, or
  *         (@p row, @p col) is out of range.
  */
-float *f_matrix_at(f_matrix_t *mat, int row, int col) {
+float *f_matrix_at(const f_matrix_t *mat, int row, int col) {
     float *rvalue = NULL;
 
     if ((mat != NULL) && (mat->ptr != NULL)) {

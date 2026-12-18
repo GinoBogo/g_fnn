@@ -135,7 +135,7 @@ typedef struct g_pages_t {
  *         is NULL, or @p row is out of range (@c row < 0, @c row >= mat->row,
  *         or @c mat->col <= 0).
  */
-extern float *f_matrix_row(f_matrix_t *mat, int row);
+extern float *f_matrix_row(const f_matrix_t *mat, int row);
 
 /**
  * @brief Return a pointer to a single matrix element.
@@ -149,7 +149,7 @@ extern float *f_matrix_row(f_matrix_t *mat, int row);
  * @return Pointer to the element, or NULL if @p mat or @c mat->ptr is NULL, or
  *         (@p row, @p col) is out of range.
  */
-extern float *f_matrix_at(f_matrix_t *mat, int row, int col);
+extern float *f_matrix_at(const f_matrix_t *mat, int row, int col);
 
 /**
  * @brief Return the number of elements in a tensor.

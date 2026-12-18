@@ -35,6 +35,13 @@
  *   af_args.len >= 1.
  * - Hot weight updates use g_conv_get_weights()/g_conv_set_weights(); set is
  *   accepted only at a sample boundary and validates size and finite values.
+ * - Momentum is optional: set @c velocity.ptr to a caller-owned buffer of
+ *   @c w.len floats and @c momentum in [0, 1). With a NULL @c velocity the
+ *   update falls back to plain SGD. Bias updates use plain SGD.
+ * - When @c lr_base > 0, g_cnn Step_Adjust applies the
+ *   @c lr_base * @c lr_multiplier schedule before the local heuristic and then
+ *   decays @c lr_multiplier by @c lr_decay. With @c lr_base == 0 the schedule
+ *   is disabled and @c lr is driven by the local heuristic only.
  */
 
 // -----------------------------------------------------------------------------
@@ -65,8 +72,9 @@ typedef struct g_conv_t {
     f_tensor_t de_dx; // optional dE/dx of this layer's input
 
     // parameters (caller-owned)
-    f_vector_t w; // out_c * in_c * kh * kw
-    f_vector_t b; // out_c
+    f_vector_t w;        // out_c * in_c * kh * kw
+    f_vector_t b;        // out_c
+    f_vector_t velocity; // optional momentum buffer (w.len), caller-owned
 
     // activation
     g_act_func_type_t af_type;
@@ -76,6 +84,12 @@ typedef struct g_conv_t {
     // learning-rate state (same heuristic as g_layer)
     float lr;
     float mse;
+
+    // momentum / scheduling
+    float momentum;      // momentum coefficient in [0, 1)
+    float lr_base;       // > 0 enables the lr_base * lr_multiplier schedule
+    float lr_decay;      // multiplicative decay per sample (<= 1.0f)
+    float lr_multiplier; // running decay multiplier
 
     // computed by Create (read-only afterwards)
     int out_h;
@@ -118,7 +132,9 @@ extern void g_conv_vtable(g_conv_t *self);
  * Checks positive dimensions, valid stride/padding and computed output sizes,
  * exact tensor shapes, weight and bias lengths, activation support (including
  * the LEAKY_RELU/ELU @c af_args requirement), finite non-negative @c lr and
- * @c mse, and no unsafe aliasing between buffers and parameters.
+ * @c mse, finite @c momentum in [0, 1), the optional @c velocity shape and the
+ * learning-rate schedule fields, and no unsafe aliasing between buffers and
+ * parameters.
  *
  * @param[in] self  Convolution layer to validate.
  * @return true if and only if every invariant holds.

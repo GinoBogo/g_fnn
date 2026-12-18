@@ -38,19 +38,23 @@ static void _unsafe_reset(g_mlp_t *self) {
     self->layers.len = 0;
 
     // intrinsic
-    self->_is_safe = false;
+    self->_is_safe  = false;
+    self->_fwd_done = false;
+    self->_err_done = false;
+    self->_adj_done = false;
 }
 
 /**
  * @brief Check whether a network is at a sample boundary.
  *
  * @param[in] self  Network to test; may be NULL.
- * @return true if the network and every layer are safe and every layer's
- *         step-order flags are clear.
+ * @return true if the network and every layer are safe, every layer's
+ *         step-order flags are clear, and the network's own flags are clear.
  */
 static bool _network_update_safe(const g_mlp_t *self) {
-    bool rvalue = (self != NULL) && self->_is_safe && //
-                  (self->layers.ptr != NULL) && (self->layers.len > 0);
+    bool rvalue = (self != NULL) && self->_is_safe &&                     //
+                  (self->layers.ptr != NULL) && (self->layers.len > 0) && //
+                  !self->_fwd_done && !self->_err_done && !self->_adj_done;
 
     for (int k = 0; rvalue && (k < self->layers.len); ++k) {
         const g_layer_t *layer = &self->layers.ptr[k];
@@ -132,10 +136,9 @@ static bool _all_finite(const float *src, int count) {
  *
  * Validates the page array (g_mlp_pages_check), releases any previous safe
  * configuration (re-Create), allocates the layer array, links every layer
- * before creating any (so Destroy is safe on partial failure), creates each
- * layer with index k for page k, and checks y[k] == x[k+1] (pointer and length)
- * throughout. The pages pointer is shallow-copied. On failure the network is
- * destroyed and left unsafe.
+ * before creating any (so Destroy is safe on partial failure), and creates each
+ * layer with index k for page k. The pages pointer is shallow-copied. On
+ * failure the network is destroyed and left unsafe.
  *
  * @param[in,out] self  Bound network object (see g_mlp_vtable).
  * @param[in]     pages  Page array (at least 2 pages, chained).
@@ -181,16 +184,8 @@ static bool Create(struct g_mlp_t *self, g_pages_t *pages) {
             }
         }
 
-        // check if layers are connected (it requires layer->Create first)
-        if (rvalue) {
-            for (int i = 0, j = 1; j < L; ++i, ++j) {
-                f_vector_t *Yi = &pages->ptr[i].y;
-                f_vector_t *Xj = &pages->ptr[j].x;
-
-                rvalue = rvalue && (Yi->ptr == Xj->ptr);
-                rvalue = rvalue && (Yi->len == Xj->len);
-            }
-        }
+        // Chaining (y[k] == x[k+1], same length) is validated up front by
+        // g_mlp_pages_check; layer creation does not modify page buffers.
 
         self->_is_safe = rvalue;
 
@@ -296,59 +291,75 @@ static void Step_Forward(struct g_mlp_t *self) {
 
             layer_k->Step_Forward(layer_k);
         }
+
+        self->_fwd_done = true;
+        self->_err_done = false;
+        self->_adj_done = false;
     }
 }
 
 /**
  * @brief Seed the output error gradient and propagate it backwards.
  *
- * Seeds the last layer with the MSE derivative de_dy[j] = 2*(y[j] -
- * actual_outputs[j]) (no 1/output-width scaling; each output is treated
- * independently), marks the last layer _err_done, then calls Step_Errors
- * pairwise from layer L-2 down to layer 0.
+ * LOSS_MSE seeds the last layer with de_dy[j] = 2*(y[j] - actual_outputs[j])
+ * (no 1/output-width scaling; each output is treated independently).
+ * LOSS_CROSS_ENTROPY seeds de_dy[j] = -actual_outputs[j] / y[j] (0 when
+ * y[j] == 0) so that the layer softmax Jacobian yields the exact
+ * dE/dz[j] = y[j]*sum(target) - target[j]. Cross-entropy requires a SOFTMAX
+ * output layer; Step_Errors is a no-op otherwise.
+ *
+ * Marks the last layer _err_done, then calls Step_Errors pairwise from layer
+ * L-2 down to layer 0.
  *
  * @param[in,out] self  Network to evaluate.
  * @param[in]     actual_outputs  Target vector; length must equal the last
  *                                layer's output width.
  *
- * @note No-op unless safe, @p actual_outputs is non-NULL, and its length
- *       matches. Must be preceded by Step_Forward.
+ * @note No-op unless safe, Step_Forward has run, @p actual_outputs is non-NULL,
+ *       and its length matches.
  */
 static void Step_Errors(struct g_mlp_t *self, f_vector_t *actual_outputs) {
-    if ((self != NULL) && self->_is_safe) {
-        if (actual_outputs != NULL) {
+    if ((self != NULL) && self->_is_safe && self->_fwd_done) {
+        if ((actual_outputs != NULL) && (actual_outputs->ptr != NULL)) {
             const int L = self->layers.len;
 
-            g_layer_t *layer_L = &self->layers.ptr[L - 1];
+            if (L > 0) {
+                g_layer_t *layer_L = &self->layers.ptr[L - 1];
 
-            const int P = layer_L->page->y.len;
+                const int P = layer_L->page->y.len;
 
-            if (P == actual_outputs->len) {
-                float *Y_L     = layer_L->page->y.ptr;
-                float *dE_dy_L = layer_L->page->de_dy.ptr;
-
-                // MSE: we treat each output of the last layer as independent
-                // from the other outputs. This simplification allows us to
-                // calculate the error for each output independently, without
-                // scaling it by the total number of outputs.
-
-                for (int j = 0; j < P; ++j) {
-                    if (self->loss_type == LOSS_CROSS_ENTROPY) {
-                        // dE/dy = y - target (softmax output assumed)
-                        dE_dy_L[j] = (Y_L[j] - actual_outputs->ptr[j]);
-                    } else {
-                        dE_dy_L[j] = 2.0f * (Y_L[j] - actual_outputs->ptr[j]);
+                if ((P == actual_outputs->len) && (layer_L->page->y.ptr != NULL) && (layer_L->page->de_dy.ptr != NULL)) {
+                    if ((self->loss_type == LOSS_CROSS_ENTROPY) && (layer_L->page->af_type != SOFTMAX)) {
+                        return; // cross-entropy requires a softmax output layer
                     }
-                }
 
-                // Seed counts as the last layer's Step_Errors (it has no next)
-                layer_L->_err_done = true;
+                    float *Y_L     = layer_L->page->y.ptr;
+                    float *dE_dy_L = layer_L->page->de_dy.ptr;
 
-                for (int k = L - 2; k >= 0; --k) {
-                    g_layer_t *layer_k0 = &self->layers.ptr[k + 0];
-                    g_layer_t *layer_k1 = &self->layers.ptr[k + 1];
+                    // MSE: each output is treated as independent from the
+                    // others, so the error is not scaled by the output width.
+                    // CE: seed dE/dy = -target / y; the layer softmax Jacobian
+                    // then yields the exact dE/dz = y - target.
 
-                    layer_k0->Step_Errors(layer_k0, layer_k1);
+                    for (int j = 0; j < P; ++j) {
+                        if (self->loss_type == LOSS_CROSS_ENTROPY) {
+                            dE_dy_L[j] = (Y_L[j] > 0.0f) ? (-actual_outputs->ptr[j] / Y_L[j]) : 0.0f;
+                        } else {
+                            dE_dy_L[j] = 2.0f * (Y_L[j] - actual_outputs->ptr[j]);
+                        }
+                    }
+
+                    // Seed counts as the last layer's Step_Errors (it has no next)
+                    layer_L->_err_done = true;
+
+                    for (int k = L - 2; k >= 0; --k) {
+                        g_layer_t *layer_k0 = &self->layers.ptr[k + 0];
+                        g_layer_t *layer_k1 = &self->layers.ptr[k + 1];
+
+                        layer_k0->Step_Errors(layer_k0, layer_k1);
+                    }
+
+                    self->_err_done = true;
                 }
             }
         }
@@ -358,13 +369,16 @@ static void Step_Errors(struct g_mlp_t *self, f_vector_t *actual_outputs) {
 /**
  * @brief Adjust every layer's learning rate (in layer order).
  *
+ * Applies the lr_base * lr_multiplier schedule, delegates to each layer's
+ * Step_Adjust, then decays the multiplier for the next sample.
+ *
  * @param[in,out] self  Network to adjust.
  *
- * @note Delegates to each layer's Step_Adjust, which is a no-op for layers
- *       whose Step_Errors has not run. No-op unless safe.
+ * @note No-op unless safe and Step_Errors has run. Layer Step_Adjust is itself
+ *       a no-op for layers whose Step_Errors has not run.
  */
 static void Step_Adjust(struct g_mlp_t *self) {
-    if ((self != NULL) && self->_is_safe) {
+    if ((self != NULL) && self->_is_safe && self->_err_done) {
         const int L = self->layers.len;
 
         for (int k = 0; k < L; ++k) {
@@ -376,9 +390,11 @@ static void Step_Adjust(struct g_mlp_t *self) {
             layer_k->Step_Adjust(layer_k);
         }
 
-        // decay the multiplier for the next call
+        // decay the multiplier for the next sample
         self->lr_multiplier *= self->lr_decay;
-        self->epochs_trained++;
+        self->samples_trained++;
+
+        self->_adj_done = true;
     }
 }
 
@@ -387,11 +403,12 @@ static void Step_Adjust(struct g_mlp_t *self) {
  *
  * @param[in,out] self  Network to update.
  *
- * @note Delegates to each layer's Step_Backward, which is a no-op unless that
- *       layer's Step_Adjust has run. No-op unless safe.
+ * @note No-op unless safe and Step_Adjust has run. Delegates to each layer's
+ *       Step_Backward, which is itself a no-op unless that layer's Step_Adjust
+ *       has run. Clears the network step-order flags on completion.
  */
 static void Step_Backward(struct g_mlp_t *self) {
-    if ((self != NULL) && self->_is_safe) {
+    if ((self != NULL) && self->_is_safe && self->_adj_done) {
         const int L = self->layers.len;
 
         for (int k = L - 1; k >= 0; --k) {
@@ -399,6 +416,10 @@ static void Step_Backward(struct g_mlp_t *self) {
 
             layer_k->Step_Backward(layer_k);
         }
+
+        self->_fwd_done = false;
+        self->_err_done = false;
+        self->_adj_done = false;
     }
 }
 
@@ -427,10 +448,10 @@ void g_mlp_vtable(g_mlp_t *self) {
         self->Step_Backward       = Step_Backward;
 
         // loss / scheduling
-        self->loss_type      = LOSS_MSE;
-        self->lr_decay       = 1.0f;
-        self->lr_multiplier  = 1.0f;
-        self->epochs_trained = 0;
+        self->loss_type       = LOSS_MSE;
+        self->lr_decay        = 1.0f;
+        self->lr_multiplier   = 1.0f;
+        self->samples_trained = 0;
     }
 }
 
@@ -445,7 +466,7 @@ void g_mlp_vtable(g_mlp_t *self) {
  * @return true if and only if all conditions hold. Per-page invariants are
  *         checked separately during creation (g_layer_page_check).
  */
-bool g_mlp_pages_check(g_pages_t *pages) {
+bool g_mlp_pages_check(const g_pages_t *pages) {
     bool rvalue = pages != NULL;
 
     if (rvalue) {

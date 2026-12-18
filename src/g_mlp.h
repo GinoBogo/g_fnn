@@ -22,7 +22,9 @@
  *   before Create/Destroy. Re-linking a live network is unsupported.
  * - Training steps must run in order per sample:
  *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
- *   (enforced per-layer; out-of-order calls are no-ops).
+ *   (enforced per layer and at network level; out-of-order calls are no-ops).
+ * - LOSS_CROSS_ENTROPY requires a SOFTMAX output layer; Step_Errors is a
+ *   no-op otherwise.
  * - Prefer Init_Weights_Seeded() for reproducible initialization.
  *   Init_Weights() keeps the legacy behavior of seeding from time(NULL):
  *   calls within the same second produce identical weights.
@@ -40,10 +42,10 @@ typedef struct g_mlp_t {
     g_layers_t layers;
 
     // loss / scheduling
-    g_loss_type_t loss_type;     // loss function used by Step_Errors
-    float         lr_decay;      // multiplicative LR decay per epoch (< 1.0f decays)
-    float         lr_multiplier; // running decay multiplier, applied to lr_base
-    int           epochs_trained;
+    g_loss_type_t loss_type;       // loss function used by Step_Errors
+    float         lr_decay;        // multiplicative LR decay per sample (< 1.0f decays)
+    float         lr_multiplier;   // running decay multiplier, applied to lr_base
+    int           samples_trained; // Step_Adjust calls (one per sample)
 
     // functions
     /**
@@ -67,7 +69,12 @@ typedef struct g_mlp_t {
      */
     void (*Step_Forward)(struct g_mlp_t *self);
     /**
-     * @brief Seed output MSE gradient and propagate errors backwards.
+     * @brief Seed the output error gradient and propagate it backwards.
+     *
+     * LOSS_MSE seeds de_dy = 2*(y - target). LOSS_CROSS_ENTROPY seeds
+     * de_dy = -target / y so that the layer softmax Jacobian yields
+     * dE/dz = y - target; it requires a SOFTMAX output layer and is a no-op
+     * otherwise.
      */
     void (*Step_Errors)(struct g_mlp_t *self, f_vector_t *actual_outputs);
     /**
@@ -81,6 +88,9 @@ typedef struct g_mlp_t {
 
     // intrinsic
     bool _is_safe;
+    bool _fwd_done; // Step_Forward ran since last Backward
+    bool _err_done; // Step_Errors ran since last Forward
+    bool _adj_done; // Step_Adjust ran since last Errors
 } g_mlp_t;
 
 typedef struct g_mlps_t {
@@ -113,7 +123,7 @@ extern void g_mlp_vtable(g_mlp_t *self);
  * @return true if and only if all conditions hold. Per-page invariants are
  *         checked separately during creation (g_layer_page_check).
  */
-extern bool g_mlp_pages_check(g_pages_t *pages);
+extern bool g_mlp_pages_check(const g_pages_t *pages);
 
 /**
  * @brief Copy all network weights into @p dst.

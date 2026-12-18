@@ -38,6 +38,9 @@ int main(void) {
 
 ## Common mistakes / tips
 - This random generator uses **global state** (shared process-wide).
-- It is **not thread-safe**.
+- It is **not thread-safe**. Use one generator per thread (thread-local state)
+  or serialize calls with a mutex.
 - Use the same seed when you want the same results.
 - `Init_Weights_Seeded(...)` also uses seeding for reproducible network initialization (usually the easier option for full networks).
+- The generator is a standard `xoshiro256**` (64-bit state) seeded with
+  `splitmix64`; `g_random_next()` returns the upper 32 bits.

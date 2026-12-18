@@ -91,6 +91,12 @@ typedef struct g_cnn_t {
     void (*Step_Errors)(struct g_cnn_t *self, f_vector_t *actual_outputs);
     /**
      * @brief Adjust learning rates for all weighted layers.
+     *
+     * The dense head applies its @c lr_base * @c lr_multiplier schedule;
+     * convolution stages with @c lr_base > 0 apply the same per-sample
+     * schedule before their local heuristic (and then decay
+     * @c lr_multiplier by @c lr_decay). Stages with @c lr_base == 0 keep the
+     * heuristic-only behavior.
      */
     void (*Step_Adjust)(struct g_cnn_t *self);
     /**

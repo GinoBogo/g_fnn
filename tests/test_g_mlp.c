@@ -318,6 +318,21 @@ static void test_rng(void) {
     }
     CHECK(memcmp(a, b, sizeof(a)) == 0, "rng: same seed reproduces stream");
 
+    // Known-answer check for the standard xoshiro256** stream (splitmix64 seed,
+    // 16 discarded outputs, upper 32 bits returned).
+    {
+        const uint32_t expect[8] = {2648970654u, 3656692564u, 3038863171u, 3040103614u, 398830931u, 768897114u, 1873449034u, 2585633364u};
+
+        g_random_seed(42u);
+        int match = 1;
+        for (int i = 0; i < 8; ++i) {
+            if (g_random_next() != expect[i]) {
+                match = 0;
+            }
+        }
+        CHECK(match, "rng: matches xoshiro256** reference vector");
+    }
+
     g_random_seed(0u);
     for (int i = 0; i < 8; ++i) {
         a[i] = g_random_next();
@@ -1017,9 +1032,127 @@ static void test_cross_entropy_mismatch(void) {
     net.Step_Forward(&net);
     net.Step_Errors(&net, &tgt);
 
-    // Should still produce finite gradients (uses y - target)
-    CHECK(isfinite(f.pages[1].de_dy.ptr[0]) && isfinite(f.pages[1].de_dy.ptr[1]), "ce_mismatch: finite gradients with SIGMOID output");
+    // Cross-entropy requires SOFTMAX: Step_Errors must not seed anything.
+    CHECK(!net._err_done, "ce_mismatch: Step_Errors is a no-op with SIGMOID output");
+    CHECK(f.pages[1].de_dy.ptr[0] == 0.0f && f.pages[1].de_dy.ptr[1] == 0.0f, "ce_mismatch: gradient not seeded");
 
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static float ce_error(Fixture *f, const float *target) {
+    g_page_t *last = &f->pages[f->L - 1];
+    float     e    = 0.0f;
+
+    for (int j = 0; j < last->y.len; ++j) {
+        if (target[j] > 0.0f) {
+            e -= target[j] * logf(last->y.ptr[j]);
+        }
+    }
+
+    return e;
+}
+
+static void test_cross_entropy_gradient(void) {
+    const int               dims[]    = {2, 3, 2};
+    const g_act_func_type_t acts[]    = {TANH, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+    Fixture                 f;
+    g_mlp_t                 net;
+    const float             inputs[] = {0.7f, -0.4f};
+    const float             target[] = {0.0f, 1.0f}; // normalized (sum == 1)
+
+    if (!fixture_build(&f, dims, 2, acts, af_lens, 0.01f)) {
+        printf("FAIL ce_grad: fixture build\n");
+        g_checks++;
+        g_failures++;
+        return;
+    }
+
+    g_mlp_vtable(&net);
+
+    if (!net.Create(&net, &f.wrap)) {
+        printf("FAIL ce_grad: network Create\n");
+        g_checks++;
+        g_failures++;
+        fixture_free(&f);
+        return;
+    }
+
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+    net.loss_type = LOSS_CROSS_ENTROPY;
+    memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
+
+    const int n0 = f.pages[0].w.row * f.pages[0].w.col;
+    const int n1 = f.pages[1].w.row * f.pages[1].w.col;
+
+    float *snap0 = alloc_f(n0);
+    float *snap1 = alloc_f(n1);
+    memcpy(snap0, f.st[0].w, sizeof(float) * (size_t)n0);
+    memcpy(snap1, f.st[1].w, sizeof(float) * (size_t)n1);
+
+    f_vector_t tgt = {(float *)target, 2};
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+
+    const float lr0 = f.pages[0].lr;
+    const float lr1 = f.pages[1].lr;
+
+    net.Step_Backward(&net);
+
+    float *an0 = alloc_f(n0);
+    float *an1 = alloc_f(n1);
+
+    for (int i = 0; i < n0; ++i) {
+        an0[i] = (snap0[i] - f.st[0].w[i]) / lr0;
+    }
+    for (int i = 0; i < n1; ++i) {
+        an1[i] = (snap1[i] - f.st[1].w[i]) / lr1;
+    }
+
+    int mismatches = 0;
+
+    for (int k = 0; k < 2; ++k) {
+        float       *W    = f.st[k].w;
+        const float *snap = (k == 0) ? snap0 : snap1;
+        const float *an   = (k == 0) ? an0 : an1;
+        const int    nw   = (k == 0) ? n0 : n1;
+
+        memcpy(W, snap, sizeof(float) * (size_t)nw);
+
+        for (int i = 0; i < nw; ++i) {
+            W[i] = snap[i] + 1e-3f;
+            net.Step_Forward(&net);
+            const float ep = ce_error(&f, target);
+
+            W[i] = snap[i] - 1e-3f;
+            net.Step_Forward(&net);
+            const float em = ce_error(&f, target);
+
+            W[i] = snap[i];
+
+            const float fd  = (ep - em) / 2e-3f;
+            const float tol = 1e-2f + 1e-2f * fabsf(fd);
+
+            if (fabsf(an[i] - fd) > tol) {
+                if (mismatches < 5) {
+                    printf("  ce grad mismatch layer %d w[%d]: analytic=%f fd=%f\n", k, i, an[i], fd);
+                }
+                mismatches++;
+            }
+        }
+
+        memcpy(W, snap, sizeof(float) * (size_t)nw);
+    }
+
+    CHECK(mismatches == 0, "cross-entropy: analytic gradient matches finite differences");
+
+    free(an0);
+    free(an1);
+    free(snap0);
+    free(snap1);
     net.Destroy(&net);
     fixture_free(&f);
 }
@@ -1669,10 +1802,106 @@ static void test_minimal_network(void) {
     fixture_free(&f);
 }
 
+static void test_out_of_order_steps(void) {
+    const int               dims[]   = {2, 3, 2};
+    const g_act_func_type_t acts[]   = {TANH, SIGMOID};
+    const float             inputs[] = {0.5f, -0.25f};
+    const float             target[] = {0.8f, 0.1f};
+    Fixture                 f;
+    g_mlp_t                 net;
+    float                   before[64];
+
+    CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "order2: fixture");
+    g_mlp_vtable(&net);
+    CHECK(net.Create(&net, &f.wrap), "order2: create");
+    net.Init_Weights_Seeded(&net, 0.0f, 11u);
+    memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
+
+    const int n0 = f.pages[0].w.row * f.pages[0].w.col;
+    const int n1 = f.pages[1].w.row * f.pages[1].w.col;
+
+    memcpy(before, f.st[0].w, sizeof(float) * (size_t)n0);
+    memcpy(before + n0, f.st[1].w, sizeof(float) * (size_t)n1);
+
+    f_vector_t tgt = {(float *)target, 2};
+
+    // Errors without Forward must not seed or update anything.
+    net.Step_Errors(&net, &tgt);
+    CHECK(!net._err_done, "order2: Errors before Forward is a no-op");
+
+    net.Step_Adjust(&net);
+    CHECK(!net._adj_done, "order2: Adjust before Errors is a no-op");
+
+    net.Step_Backward(&net);
+    CHECK(memcmp(before, f.st[0].w, sizeof(float) * (size_t)n0) == 0, "order2: layer 0 unchanged");
+    CHECK(memcmp(before + n0, f.st[1].w, sizeof(float) * (size_t)n1) == 0, "order2: layer 1 unchanged");
+    CHECK(!net._fwd_done && !net._err_done && !net._adj_done, "order2: network flags clear");
+
+    // Backward without Errors/Adjust is a no-op.
+    net.Step_Forward(&net);
+    net.Step_Backward(&net);
+    CHECK(memcmp(before, f.st[0].w, sizeof(float) * (size_t)n0) == 0, "order2: no update without Errors");
+
+    // A full cycle works and clears the network flags.
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+    CHECK(!net._fwd_done && !net._err_done && !net._adj_done, "order2: flags cleared after full cycle");
+    CHECK(memcmp(before, f.st[0].w, sizeof(float) * (size_t)n0) != 0, "order2: full cycle updates weights");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
+static void test_momentum_validation(void) {
+    const int               dims[] = {2, 3};
+    const g_act_func_type_t acts[] = {TANH};
+    Fixture                 f;
+
+    CHECK(fixture_build(&f, dims, 1, acts, NULL, 0.01f), "momentum: fixture");
+
+    f.pages[0].momentum = 0.0f;
+    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0 accepted");
+
+    f.pages[0].momentum = 0.9f;
+    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0.9 accepted");
+
+    f.pages[0].momentum = -0.1f;
+    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: negative rejected");
+
+    f.pages[0].momentum = 1.0f;
+    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: 1.0 rejected");
+
+    f.pages[0].momentum = NAN;
+    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: NaN rejected");
+
+    fixture_free(&f);
+}
+
+static void test_softmax_args_len_preserved(void) {
+    const int               dims[]    = {2, 3};
+    const g_act_func_type_t acts[]    = {SOFTMAX};
+    int                     af_lens[] = {4};
+    Fixture                 f;
+    g_layer_t               layer;
+
+    CHECK(fixture_build(&f, dims, 1, acts, af_lens, 0.01f), "softmax len: fixture");
+    g_layer_vtable(&layer);
+    CHECK(layer.Create(&layer, &f.pages[0], 0), "softmax len: create");
+
+    f.pages[0].x.ptr[0] = 0.5f;
+    f.pages[0].x.ptr[1] = -0.5f;
+    layer.Step_Forward(&layer);
+
+    CHECK(f.pages[0].af_args.len == 4, "softmax len: caller length preserved by forward");
+
+    layer.Destroy(&layer);
+    fixture_free(&f);
+}
+
 // -----------------------------------------------------------------------------
 // Main
 // -----------------------------------------------------------------------------
-
 int main(void) {
     // RNG / Reproducibility
     test_rng();
@@ -1687,6 +1916,8 @@ int main(void) {
     test_matrix_corruption_guard();
     test_af_args_length_validation();
     test_pages_check_alias();
+    test_momentum_validation();
+    test_softmax_args_len_preserved();
 
     // Activation Functions
     test_softplus_extremes();
@@ -1699,10 +1930,12 @@ int main(void) {
     test_recreate_network();
     test_multiple_forward_no_backward();
     test_skip_step_adjust();
+    test_out_of_order_steps();
 
     // Loss Functions
     test_cross_entropy_seed();
     test_cross_entropy_mismatch();
+    test_cross_entropy_gradient();
     test_target_out_of_range();
 
     // Gradient Correctness
