@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "g_network.h"
+#include "g_fnn.h"
 #include "g_random.h"
 
 // -----------------------------------------------------------------------------
@@ -178,7 +178,7 @@ static int grad_check(const char              *label,
                       const float             *inputs,
                       const float             *target) {
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
     int         mismatches = 0;
 
     if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
@@ -186,7 +186,7 @@ static int grad_check(const char              *label,
         return 1;
     }
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
 
     if (!net.Create(&net, &f.wrap)) {
         printf("FAIL grad_check(%s): network Create\n", label);
@@ -359,13 +359,13 @@ static void test_seeded_init_reproducibility(void) {
     const int               dims[] = {3, 4, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 fa, fb;
-    g_network_t             na, nb;
+    g_fnn_t             na, nb;
 
     CHECK(fixture_build(&fa, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture A");
     CHECK(fixture_build(&fb, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture B");
 
-    g_network_bind(&na);
-    g_network_bind(&nb);
+    g_fnn_bind(&na);
+    g_fnn_bind(&nb);
     CHECK(na.Create(&na, &fa.wrap) == true, "seeded: create A");
     CHECK(nb.Create(&nb, &fb.wrap) == true, "seeded: create B");
 
@@ -434,14 +434,14 @@ static void test_partial_network_create(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, LEAKY_RELU};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "partial net: fixture");
 
     f.pages[1].af_args.ptr = NULL; // break layer 1 only
     f.pages[1].af_args.len = 0;
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap) == false, "partial net: invalid 2nd layer rejected");
 
     f.pages[1].af_args.ptr = f.st[1].af;
@@ -537,11 +537,11 @@ static void test_matrix_corruption_guard(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "corrupt: fixture");
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap) == true, "corrupt: create");
 
     f.pages[0].w.row = 0;   // simulate post-Create mutation
@@ -593,10 +593,10 @@ static void test_pages_check_alias(void) {
     Fixture                 f;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "pages_check: fixture");
-    CHECK(g_network_pages_check(&f.wrap) == true, "pages_check: valid chain accepted");
+    CHECK(g_fnn_pages_check(&f.wrap) == true, "pages_check: valid chain accepted");
 
     f.pages[1].z.ptr = f.pages[0].z.ptr; // non-consecutive-style buffer sharing
-    CHECK(g_network_pages_check(&f.wrap) == false, "pages_check: shared z buffer rejected");
+    CHECK(g_fnn_pages_check(&f.wrap) == false, "pages_check: shared z buffer rejected");
 
     fixture_free(&f);
 }
@@ -801,12 +801,12 @@ static void test_step_order(void) {
     const float             inputs[] = {0.5f, -0.25f};
     const float             target[] = {0.8f, 0.1f};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
     float                   before[64];
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "order: fixture");
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap) == true, "order: create");
     net.Init_Weights_Seeded(&net, 0.0f, 11u);
     memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
@@ -842,12 +842,12 @@ static void test_recreate_network(void) {
     const int               dimsB[] = {2, 4, 3};
     const g_act_func_type_t actsB[] = {RELU, TANH};
     Fixture                 fa, fb;
-    g_network_t             net;
+    g_fnn_t             net;
 
     CHECK(fixture_build(&fa, dimsA, 2, actsA, NULL, 0.01f) == 1, "recreate: fixture A");
     CHECK(fixture_build(&fb, dimsB, 2, actsB, NULL, 0.01f) == 1, "recreate: fixture B");
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &fa.wrap) == true, "recreate: first Create");
     CHECK(net.Create(&net, &fb.wrap) == true, "recreate: second Create without Destroy");
 
@@ -863,10 +863,10 @@ static void test_multiple_forward_no_backward(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "multi_fwd: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "multi_fwd: create");
     net.Init_Weights_Seeded(&net, 0.0f, 3u);
 
@@ -892,11 +892,11 @@ static void test_skip_step_adjust(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
     const float             target[] = {0.5f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "skip_adj: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "skip_adj: create");
     net.Init_Weights_Seeded(&net, 0.0f, 8u);
 
@@ -945,7 +945,7 @@ static void test_skip_step_adjust(void) {
 
 static void test_cross_entropy_seed(void) {
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
@@ -957,7 +957,7 @@ static void test_cross_entropy_seed(void) {
         return;
     }
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
@@ -1001,11 +1001,11 @@ static void test_cross_entropy_mismatch(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID}; // not SOFTMAX
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
     const float             target[] = {0.8f, 0.1f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "ce_mismatch: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "ce_mismatch: create");
     net.Init_Weights_Seeded(&net, 0.0f, 4u);
     net.loss_type = LOSS_CROSS_ENTROPY;
@@ -1028,10 +1028,10 @@ static void test_target_out_of_range(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "target_range: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "target_range: create");
     net.Init_Weights_Seeded(&net, 0.0f, 6u);
 
@@ -1121,7 +1121,7 @@ static void test_prelu_beta_learning(void) {
     const g_act_func_type_t acts[]    = {PRELU, SIGMOID};
     const int               af_lens[] = {2, 1};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
     const float             target[] = {0.2f};
 
     CHECK(fixture_build(&f, dims, 2, acts, af_lens, 0.01f) == 1, "prelu: fixture");
@@ -1140,7 +1140,7 @@ static void test_prelu_beta_learning(void) {
     f.pages[0].x.ptr[0] = 1.0f;
     f.pages[0].x.ptr[1] = -1.0f;
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap) == true, "prelu: create");
 
     f_vector_t tgt;
@@ -1201,10 +1201,10 @@ static void test_chained_softmax(void) {
     const float             tg[]      = {0.8f, 0.1f};
 
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
 
     CHECK(fixture_build(&f, dims, 3, acts, af_lens, 0.01f), "chained_sm: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "chained_sm: create");
     net.Init_Weights_Seeded(&net, 0.0f, 9u);
 
@@ -1230,7 +1230,7 @@ static void test_chained_softmax(void) {
 
 static void test_momentum_update(void) {
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
@@ -1248,7 +1248,7 @@ static void test_momentum_update(void) {
         f.pages[k].lr_base  = 0.01f;
     }
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
@@ -1309,7 +1309,7 @@ static void test_momentum_update(void) {
 
 static void test_lr_decay(void) {
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
@@ -1325,7 +1325,7 @@ static void test_lr_decay(void) {
         f.pages[k].lr_base = 0.01f;
     }
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     net.lr_decay = 0.5f;
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
@@ -1364,12 +1364,12 @@ static void test_extreme_learning_rates(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
     const float             target[] = {0.5f};
 
     // Large learning rate: must not crash, weights change
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 1.0f), "extreme_lr: fixture large");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "extreme_lr: create large");
     net.Init_Weights_Seeded(&net, 0.0f, 2u);
 
@@ -1403,7 +1403,7 @@ static void test_extreme_learning_rates(void) {
 
 static void test_hot_weight_update(void) {
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
     const int   dims[] = {2, 3, 2};
     const int   L      = 2;
 
@@ -1421,7 +1421,7 @@ static void test_hot_weight_update(void) {
 
     CHECK(n0 == 9 && n1 == 8 && total == 17, "hot: expected fixture sizes");
 
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "hot: network Create");
 
     float src[17];
@@ -1432,20 +1432,20 @@ static void test_hot_weight_update(void) {
         src[i] = 0.125f * (float)(i + 1);
     }
 
-    CHECK(g_network_set_weights(&net, src, total), "hot: network set");
+    CHECK(g_fnn_set_weights(&net, src, total), "hot: network set");
     CHECK(memcmp(f.st[0].w, src, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 weights set");
     CHECK(memcmp(f.st[1].w, src + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 weights set");
 
-    CHECK(g_network_get_weights(&net, dst, total), "hot: network get");
+    CHECK(g_fnn_get_weights(&net, dst, total), "hot: network get");
     CHECK(memcmp(dst, src, sizeof(float) * (size_t)total) == 0, "hot: network get round trip");
 
-    CHECK(g_network_get_layer_weights(&net, 1, dst, n1), "hot: per-layer get");
+    CHECK(g_fnn_get_layer_weights(&net, 1, dst, n1), "hot: per-layer get");
     CHECK(memcmp(dst, src + n0, sizeof(float) * (size_t)n1) == 0, "hot: per-layer get round trip");
 
     // Momentum velocity is cleared by a successful network update.
     f.pages[0].velocity.ptr[0] = 0.5f;
     f.pages[1].velocity.ptr[0] = 0.5f;
-    CHECK(g_network_set_weights(&net, src, total), "hot: network set clears momentum");
+    CHECK(g_fnn_set_weights(&net, src, total), "hot: network set clears momentum");
     CHECK(f.pages[0].velocity.ptr[0] == 0.0f && f.pages[1].velocity.ptr[0] == 0.0f, "hot: all velocities cleared");
 
     // Per-layer update clears only the target layer's velocity.
@@ -1457,7 +1457,7 @@ static void test_hot_weight_update(void) {
         one[i] = -0.25f * (float)(i + 1);
     }
 
-    CHECK(g_network_set_layer_weights(&net, 1, one, n1), "hot: per-layer set");
+    CHECK(g_fnn_set_layer_weights(&net, 1, one, n1), "hot: per-layer set");
     CHECK(memcmp(f.st[1].w, one, sizeof(float) * (size_t)n1) == 0, "hot: per-layer weights set");
     CHECK(f.pages[0].velocity.ptr[0] == 0.5f, "hot: other layer velocity preserved");
     CHECK(f.pages[1].velocity.ptr[0] == 0.0f, "hot: target layer velocity cleared");
@@ -1466,30 +1466,30 @@ static void test_hot_weight_update(void) {
     memcpy(snap, f.st[0].w, sizeof(float) * (size_t)n0);
     memcpy(snap + n0, f.st[1].w, sizeof(float) * (size_t)n1);
 
-    CHECK(!g_network_set_weights(&net, NULL, total), "hot: NULL source rejected");
-    CHECK(!g_network_set_weights(&net, src, total - 1), "hot: wrong count rejected");
-    CHECK(!g_network_get_weights(&net, NULL, total), "hot: NULL destination rejected");
-    CHECK(!g_network_get_weights(&net, dst, total - 1), "hot: get wrong count rejected");
-    CHECK(!g_network_get_layer_weights(&net, -1, dst, n0), "hot: negative layer index rejected");
-    CHECK(!g_network_get_layer_weights(&net, L, dst, n0), "hot: high layer index rejected");
-    CHECK(!g_network_set_layer_weights(&net, L, src, n0), "hot: set high layer index rejected");
+    CHECK(!g_fnn_set_weights(&net, NULL, total), "hot: NULL source rejected");
+    CHECK(!g_fnn_set_weights(&net, src, total - 1), "hot: wrong count rejected");
+    CHECK(!g_fnn_get_weights(&net, NULL, total), "hot: NULL destination rejected");
+    CHECK(!g_fnn_get_weights(&net, dst, total - 1), "hot: get wrong count rejected");
+    CHECK(!g_fnn_get_layer_weights(&net, -1, dst, n0), "hot: negative layer index rejected");
+    CHECK(!g_fnn_get_layer_weights(&net, L, dst, n0), "hot: high layer index rejected");
+    CHECK(!g_fnn_set_layer_weights(&net, L, src, n0), "hot: set high layer index rejected");
 
     src[total - 1] = NAN;
-    CHECK(!g_network_set_weights(&net, src, total), "hot: non-finite source rejected");
+    CHECK(!g_fnn_set_weights(&net, src, total), "hot: non-finite source rejected");
     CHECK(memcmp(f.st[0].w, snap, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 unchanged on failure");
     CHECK(memcmp(f.st[1].w, snap + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 unchanged on failure");
     src[total - 1] = 0.125f * (float)total;
 
     // Updates are rejected mid-sample; reads still work.
-    CHECK(g_network_set_weights(&net, src, total), "hot: restore weights before forward");
+    CHECK(g_fnn_set_weights(&net, src, total), "hot: restore weights before forward");
     memcpy(snap, f.st[0].w, sizeof(float) * (size_t)n0);
     memcpy(snap + n0, f.st[1].w, sizeof(float) * (size_t)n1);
 
     net.Step_Forward(&net);
 
-    CHECK(!g_network_set_weights(&net, src, total), "hot: network set rejected mid-sample");
-    CHECK(!g_network_set_layer_weights(&net, 0, src, n0), "hot: per-layer set rejected mid-sample");
-    CHECK(g_network_get_weights(&net, dst, total), "hot: network get allowed mid-sample");
+    CHECK(!g_fnn_set_weights(&net, src, total), "hot: network set rejected mid-sample");
+    CHECK(!g_fnn_set_layer_weights(&net, 0, src, n0), "hot: per-layer set rejected mid-sample");
+    CHECK(g_fnn_get_weights(&net, dst, total), "hot: network get allowed mid-sample");
 
     CHECK(memcmp(f.st[0].w, snap, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 unchanged mid-sample");
     CHECK(memcmp(f.st[1].w, snap + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 unchanged mid-sample");
@@ -1604,11 +1604,11 @@ static void test_nan_inf_propagation(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, LINEAR}; // Linear output so Inf propagates
     Fixture                 f;
-    g_network_t             net;
+    g_fnn_t             net;
     const float             target[] = {0.5f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "nan_inf: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "nan_inf: create");
     net.Init_Weights_Seeded(&net, 0.0f, 5u);
 
@@ -1648,10 +1648,10 @@ static void test_minimal_network(void) {
     const float             tg[]   = {0.8f};
 
     Fixture     f;
-    g_network_t net;
+    g_fnn_t net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "minimal: fixture");
-    g_network_bind(&net);
+    g_fnn_bind(&net);
     CHECK(net.Create(&net, &f.wrap), "minimal: create");
     net.Init_Weights_Seeded(&net, 0.0f, 7u);
 

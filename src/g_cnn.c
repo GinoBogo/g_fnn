@@ -100,7 +100,7 @@ static bool _tensor_dims_eq(const f_tensor_t *a, const f_tensor_t *b) {
  * @return true if every chain invariant holds.
  */
 static bool _chain_check(g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
-    bool rvalue = (stages != NULL) && (stages_len > 0) && g_network_pages_check(pages);
+    bool rvalue = (stages != NULL) && (stages_len > 0) && g_fnn_pages_check(pages);
 
     _stage_ref_t prev;
     bool         have_prev = false;
@@ -582,7 +582,7 @@ static void Step_Backward(struct g_cnn_t *self) {
 void g_cnn_bind(g_cnn_t *self) {
     if (self != NULL) {
         _unsafe_reset(self);
-        g_network_bind(&self->dense);
+        g_fnn_bind(&self->dense);
 
         self->Create              = Create;
         self->Destroy             = Destroy;

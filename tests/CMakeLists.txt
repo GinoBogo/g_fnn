@@ -18,7 +18,7 @@ add_executable(
     "../src/g_page.c"
     "../src/g_neuron.c"
     "../src/g_layer.c"
-    "../src/g_network.c"
+    "../src/g_fnn.c"
     "../src/g_random.c"
 )
 
@@ -37,7 +37,7 @@ add_executable(
     "../src/g_page.c"
     "../src/g_neuron.c"
     "../src/g_layer.c"
-    "../src/g_network.c"
+    "../src/g_fnn.c"
     "../src/g_random.c"
     "../src/g_conv.c"
     "../src/g_pool.c"

@@ -25,7 +25,7 @@ add_executable(
     "../../src/g_page.c"
     "../../src/g_neuron.c"
     "../../src/g_layer.c"
-    "../../src/g_network.c"
+    "../../src/g_fnn.c"
     "../../src/g_random.c"
     "fnn_layout.c"
     "main.c"

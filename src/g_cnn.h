@@ -15,7 +15,7 @@
 #include <stdint.h>  // uint32_t
 
 #include "g_conv.h"    // g_conv_t
-#include "g_network.h" // g_network_t
+#include "g_fnn.h" // g_fnn_t
 #include "g_pool.h"    // g_pool_t
 
 /*
@@ -23,7 +23,7 @@
  * - Call g_cnn_bind() exactly once before Create/Destroy (or again after
  *   Destroy). Stage objects are caller-owned and must already be created
  *   (safe) before g_cnn.Create.
- * - The dense head is an ordinary g_network_t over @p pages (at least two
+ * - The dense head is an ordinary g_fnn_t over @p pages (at least two
  *   chained pages). Its first page's x buffer must alias the last stage's flat
  *   output y buffer (same pointer, same element count c*h*w).
  * - Forward buffers chain zero-copy: stage[k].x aliases stage[k-1].y.
@@ -62,7 +62,7 @@ typedef struct g_cnn_t {
     g_cnn_stage_t *stages;
     int            stages_len;
     g_pages_t     *pages;
-    g_network_t    dense;
+    g_fnn_t    dense;
 
     // functions
     /**

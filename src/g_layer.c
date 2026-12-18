@@ -267,7 +267,7 @@ static void Destroy(struct g_layer_t *self) {
  * Xavier-uniform for LINEAR/TANH/SOFTPLUS/SIGMOID/SOFTMAX (defensive Xavier
  * for any other type, unreachable after Create validation). Each row's last
  * element (bias) is set to @p bias. Samples come from the global generator;
- * see g_network Init_Weights_Seeded for reproducible seeding.
+ * see g_fnn Init_Weights_Seeded for reproducible seeding.
  *
  * @param[in,out] self  Layer to initialize.
  * @param[in]     bias  Bias value for every neuron.

@@ -1,13 +1,13 @@
 /**
- * @file g_network.c
- * @brief Implementation of the network operations declared in g_network.h.
+ * @file g_fnn.c
+ * @brief Implementation of the network operations declared in g_fnn.h.
  *
  * @date December, 2024
  *
  * @author Gino Francesco Bogo
  */
 
-#include "g_network.h"
+#include "g_fnn.h"
 
 #include <assert.h> // assert
 #include <limits.h> // INT_MAX
@@ -24,12 +24,12 @@
 /**
  * @brief Clear a network's data fields and safety flag.
  *
- * Function pointers are left untouched. Internal helper of g_network_bind() and
+ * Function pointers are left untouched. Internal helper of g_fnn_bind() and
  * Destroy.
  *
  * @param[in,out] self  Network to reset; must be non-NULL (asserted).
  */
-static void _unsafe_reset(g_network_t *self) {
+static void _unsafe_reset(g_fnn_t *self) {
     assert(self != NULL);
     // variables
     self->pages      = NULL;
@@ -47,7 +47,7 @@ static void _unsafe_reset(g_network_t *self) {
  * @return true if the network and every layer are safe and every layer's
  *         step-order flags are clear.
  */
-static bool _network_update_safe(const g_network_t *self) {
+static bool _network_update_safe(const g_fnn_t *self) {
     bool rvalue = (self != NULL) && self->_is_safe && //
                   (self->layers.ptr != NULL) && (self->layers.len > 0);
 
@@ -68,7 +68,7 @@ static bool _network_update_safe(const g_network_t *self) {
  * @return Sum of all layer @c w.row * w.col, or 0 if any layer is invalid or
  *         the total would overflow @c int.
  */
-static int _network_weights_count(const g_network_t *self) {
+static int _network_weights_count(const g_fnn_t *self) {
     int  rvalue = 0;
     bool valid  = (self != NULL) && self->_is_safe && //
                   (self->layers.ptr != NULL) && (self->layers.len > 0);
@@ -129,23 +129,23 @@ static bool _all_finite(const float *src, int count) {
 /**
  * @brief Create one layer per page and verify page chaining.
  *
- * Validates the page array (g_network_pages_check), releases any previous safe
+ * Validates the page array (g_fnn_pages_check), releases any previous safe
  * configuration (re-Create), allocates the layer array, links every layer
  * before creating any (so Destroy is safe on partial failure), creates each
  * layer with index k for page k, and checks y[k] == x[k+1] (pointer and length)
  * throughout. The pages pointer is shallow-copied. On failure the network is
  * destroyed and left unsafe.
  *
- * @param[in,out] self  Bound network object (see g_network_bind).
+ * @param[in,out] self  Bound network object (see g_fnn_bind).
  * @param[in]     pages  Page array (at least 2 pages, chained).
  * @return true on success; false if @p self is NULL or validation or allocation
  *         fails.
  */
-static bool Create(struct g_network_t *self, g_pages_t *pages) {
+static bool Create(struct g_fnn_t *self, g_pages_t *pages) {
     bool rvalue = self != NULL;
 
     if (rvalue) {
-        rvalue = g_network_pages_check(pages);
+        rvalue = g_fnn_pages_check(pages);
 
         const int L = rvalue ? pages->len : 0;
 
@@ -212,7 +212,7 @@ static bool Create(struct g_network_t *self, g_pages_t *pages) {
  *
  * @param[in,out] self  Network to destroy. NULL is tolerated (no-op).
  */
-static void Destroy(struct g_network_t *self) {
+static void Destroy(struct g_fnn_t *self) {
     if (self != NULL) {
         if (self->layers.ptr != NULL) {
             const int L = self->layers.len;
@@ -245,7 +245,7 @@ static void Destroy(struct g_network_t *self) {
  * @note No-op unless the network is safe. Seeding overwrites the process-wide
  *       generator state.
  */
-static void Init_Weights_Seeded(struct g_network_t *self, float bias, uint32_t seed) {
+static void Init_Weights_Seeded(struct g_fnn_t *self, float bias, uint32_t seed) {
     if ((self != NULL) && self->_is_safe) {
         g_random_seed(seed);
 
@@ -270,7 +270,7 @@ static void Init_Weights_Seeded(struct g_network_t *self, float bias, uint32_t s
  * @note Same-second calls produce identical weights; prefer Init_Weights_Seeded
  *       for reproducibility. No-op unless safe.
  */
-static void Init_Weights(struct g_network_t *self, float bias) {
+static void Init_Weights(struct g_fnn_t *self, float bias) {
     // Legacy behavior: seed from wall-clock time. Prefer the seeded variant
     // for reproducibility (same-second calls here yield identical weights).
     Init_Weights_Seeded(self, bias, (uint32_t)time(NULL));
@@ -286,7 +286,7 @@ static void Init_Weights(struct g_network_t *self, float bias) {
  *
  * @note No-op unless the network is safe.
  */
-static void Step_Forward(struct g_network_t *self) {
+static void Step_Forward(struct g_fnn_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int L = self->layers.len;
 
@@ -313,7 +313,7 @@ static void Step_Forward(struct g_network_t *self) {
  * @note No-op unless safe, @p actual_outputs is non-NULL, and its length
  *       matches. Must be preceded by Step_Forward.
  */
-static void Step_Errors(struct g_network_t *self, f_vector_t *actual_outputs) {
+static void Step_Errors(struct g_fnn_t *self, f_vector_t *actual_outputs) {
     if ((self != NULL) && self->_is_safe) {
         if (actual_outputs != NULL) {
             const int L = self->layers.len;
@@ -362,7 +362,7 @@ static void Step_Errors(struct g_network_t *self, f_vector_t *actual_outputs) {
  * @note Delegates to each layer's Step_Adjust, which is a no-op for layers
  *       whose Step_Errors has not run. No-op unless safe.
  */
-static void Step_Adjust(struct g_network_t *self) {
+static void Step_Adjust(struct g_fnn_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int L = self->layers.len;
 
@@ -389,7 +389,7 @@ static void Step_Adjust(struct g_network_t *self) {
  * @note Delegates to each layer's Step_Backward, which is a no-op unless that
  *       layer's Step_Adjust has run. No-op unless safe.
  */
-static void Step_Backward(struct g_network_t *self) {
+static void Step_Backward(struct g_fnn_t *self) {
     if ((self != NULL) && self->_is_safe) {
         const int L = self->layers.len;
 
@@ -410,7 +410,7 @@ static void Step_Backward(struct g_network_t *self) {
  *
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
-void g_network_bind(g_network_t *self) {
+void g_fnn_bind(g_fnn_t *self) {
     if (self != NULL) {
         // variables & intrinsic
         _unsafe_reset(self);
@@ -444,7 +444,7 @@ void g_network_bind(g_network_t *self) {
  * @return true if and only if all conditions hold. Per-page invariants are
  *         checked separately during creation (g_layer_page_check).
  */
-bool g_network_pages_check(g_pages_t *pages) {
+bool g_fnn_pages_check(g_pages_t *pages) {
     bool rvalue = pages != NULL;
 
     if (rvalue) {
@@ -505,7 +505,7 @@ bool g_network_pages_check(g_pages_t *pages) {
  * @return true on success; false on invalid arguments, size mismatch or
  *         unsafe network.
  */
-bool g_network_get_weights(const g_network_t *self, float *dst, int count) {
+bool g_fnn_get_weights(const g_fnn_t *self, float *dst, int count) {
     bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe && //
                   (self->layers.ptr != NULL) && (self->layers.len > 0);
 
@@ -540,13 +540,13 @@ bool g_network_get_weights(const g_network_t *self, float *dst, int count) {
  *
  * @param[in,out] self   Network to update.
  * @param[in]     src    Source weights (same layout as
- *                       g_network_get_weights).
+ *                       g_fnn_get_weights).
  * @param[in]     count  Source length in floats; must equal the total weight
  *                       count.
  * @return true on success; false on invalid arguments, unsafe point, size
  *         mismatch or non-finite source values.
  */
-bool g_network_set_weights(g_network_t *self, const float *src, int count) {
+bool g_fnn_set_weights(g_fnn_t *self, const float *src, int count) {
     bool rvalue = _network_update_safe(self) && (src != NULL);
 
     if (rvalue) {
@@ -591,7 +591,7 @@ bool g_network_set_weights(g_network_t *self, const float *src, int count) {
  * @return true on success; false on invalid arguments, index, size mismatch
  *         or unsafe network/layer.
  */
-bool g_network_get_layer_weights(const g_network_t *self, int layer_idx, float *dst, int count) {
+bool g_fnn_get_layer_weights(const g_fnn_t *self, int layer_idx, float *dst, int count) {
     bool rvalue = (self != NULL) && self->_is_safe &&               //
                   (self->layers.ptr != NULL) && (layer_idx >= 0) && //
                   (layer_idx < self->layers.len);
@@ -618,7 +618,7 @@ bool g_network_get_layer_weights(const g_network_t *self, int layer_idx, float *
  * @return true on success; false on invalid arguments, index, unsafe point,
  *         size mismatch or non-finite source values.
  */
-bool g_network_set_layer_weights(g_network_t *self, int layer_idx, const float *src, int count) {
+bool g_fnn_set_layer_weights(g_fnn_t *self, int layer_idx, const float *src, int count) {
     bool rvalue = _network_update_safe(self) && (layer_idx >= 0) && //
                   (layer_idx < self->layers.len);
 

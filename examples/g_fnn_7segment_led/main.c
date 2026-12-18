@@ -13,7 +13,7 @@
 
 #include "data_reader.h"
 #include "data_writer.h"
-#include "g_network.h"
+#include "g_fnn.h"
 
 // -----------------------------------------------------------------------------
 // Neural Network Layout
@@ -93,7 +93,7 @@ static void save_weights_to_file(FILE *file, g_pages_t *pages) {
     }
 }
 
-static void training_mode(g_network_t *network, g_pages_t *pages) {
+static void training_mode(g_fnn_t *network, g_pages_t *pages) {
     // layer 3: actual outputs
     f_vector_t actual_outputs;
     actual_outputs.ptr = &OUT_YT[0];
@@ -151,7 +151,7 @@ static void training_mode(g_network_t *network, g_pages_t *pages) {
 // Network Mode: INFERENCE
 // -----------------------------------------------------------------------------
 
-static void inference_mode(g_network_t *network, g_pages_t *pages) {
+static void inference_mode(g_fnn_t *network, g_pages_t *pages) {
     // load dataset from file
     while (data_reader_next_vector(file_dataset_set, &pages->ptr[0].x)) {
         network->Step_Forward(network);
@@ -169,7 +169,7 @@ static void inference_mode(g_network_t *network, g_pages_t *pages) {
 // Network Mode: VALIDATION
 // -----------------------------------------------------------------------------
 
-static void validation_mode(g_network_t *network, g_pages_t *pages) {
+static void validation_mode(g_fnn_t *network, g_pages_t *pages) {
     // layer 3: actual outputs
     f_vector_t actual_outputs;
     actual_outputs.ptr = &OUT_YT[0];
@@ -399,9 +399,9 @@ int main(int argc, char *argv[]) {
     // network layout & structure
     g_pages_t pages = fnn_layout_to_pages();
 
-    g_network_t network;
+    g_fnn_t network;
 
-    g_network_bind(&network);
+    g_fnn_bind(&network);
 
     if (network.Create(&network, &pages)) {
         // load weights from file
