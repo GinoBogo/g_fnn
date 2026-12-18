@@ -1,74 +1,136 @@
-# g_nnet — Neural Network Library in C
+# Feedforward Neural Network
+##### Personal notes and reflections
 
-`g_nnet` is a small C library for building and training neural networks.
-It has no external dependencies and runs entirely on the CPU. It is designed
-for low-resource hardware — CPUs and microcontrollers (MCUs) with limited
-clock speed, few cores, and little memory — rather than high-end machines.
-It also targets space-grade MCUs for satellite applications, where a single
-core around 300 MHz is typical equipment. A long-term goal is to support
-large language models (LLMs) on such hardware.
+Used in thousands of applications, Feedforward Neural Networks are fundamental to deep learning. Their main advantage is structural flexibility, making them adaptable to various types of problems. A Feedforward Neural Network with at least one hidden layer and sufficient neurons can approximate any continuous function, demonstrating its versatility and power as a _universal approximator_ in modeling complex behaviors. Fully-connected Neural Networks are a subset of Feedforward Neural Networks and will be the focus of my notes. 
 
-`g_nnet` provides `g_mlp`, a Multi-Layer Perceptron, and `g_cnn` for
-convolutional building blocks.
+![Fig. 0](./resources/images/g_ffn_fig00.png)
 
-**Explicit memory ownership.** Every float buffer is caller-owned and passed
-in directly, and the library works on it in place. It never allocates,
-resizes, or copies your data behind your back; the only allocations are small
-fixed bookkeeping arrays created once during `Create()`. This makes memory use predictable and
-bounded, which is a hard requirement for embedded and satellite systems with
-tight resource budgets.
+Fully-connected Neural Networks, also referred to as Dense Neural Networks, are a type of artificial neural network where each neuron in one layer is connected to every neuron in the subsequent layer. However, this does not apply to the output layer, as its neurons are not connected to any following layer.
 
-**On-device learning.** The library provides a built-in backpropagation
-algorithm, so a model can keep learning after it is already deployed. This
-matters for unmanned or remote systems such as satellites, which may need to
-adapt without a human operator on site.
+### Inputs of the $j$-th neuron
 
-**On-the-fly weight replacement.** All weights of a network can be replaced
-in place with `g_mlp_set_weights` or `g_cnn_set_weights`, or one layer at a
-time with `g_layer_set_weights` / `g_mlp_set_layer_weights`. Updates require
-a sample boundary and an exact, finite weight layout; failed updates change
-nothing. This lets a ground station push new weights without reallocating or
-re-aliasing buffers.
+(1) $\ \ \ \ x_{ji}^{(k)} = y_{i}^{(k-1)}$
 
-## A quick primer
+where:
 
-If you are new to neural networks, here are the basic ideas:
+- $0 \leq j \lt P_{k}$
+- $0 \leq i \lt P_{k-1}$
 
-- **Neuron** — A tiny math unit. It takes numbers in, multiplies each by a
-  learned **weight**, adds a **bias**, and sends the result through an
-  **activation function**.
-- **Layer** — A group of neurons that all look at the same input.
-- **Network** — A chain of layers. The output of one layer becomes the input
-  of the next.
-- **Training** — The network makes a guess, compares it with the correct
-  answer, and nudges its weights so the next guess is a little better. The
-  **learning rate** controls how big each nudge is.
-- **Gradient** — A signal that says how much a weight contributed to the
-  error. Backpropagation uses gradients to decide which way to nudge weights.
+and:
 
-## Core building blocks
+- $P_{k}$ is the number of neurons in layer $k$
+- $P_{k-1}$ is the number of neurons in layer $k-1$
 
-### MLP - Multi-Layer Perceptron
+### Output of the $j$-th neuron
 
-A Multi-Layer Perceptron (MLP) chains dense, fully connected layers: each
-neuron connects to every output of the previous layer, combines its inputs
-with weights and a bias, and applies an activation function. Such layers
-suit flat data, such as measurements in a table, and often form the network’s
-final decision stage. The `g_mlp` module implements this architecture.
+(2) $\ \ \ \ y_{j}^{(k)} = g^{k}(z_{j}^{(k)})$
 
-### Convolution layers
+where:
 
-Convolution layers are designed for 2-D data such as images. A small filter
-slides across the input and looks for a pattern. The result is a **feature
-map** showing where that pattern appears. Each layer learns many filters,
-from simple edges and textures to more complex shapes. This lets the network
-recognize objects without hand-crafted rules.
+- $g^{(k)}$ is the **Activation Function** of layer $k$
 
-### Pooling layers
+and:
 
-Pooling layers make feature maps smaller. In **max pooling**, each small
-window is replaced by its strongest value. This cuts work and memory while
-keeping the most important information. Pooling has no weights to learn.
+(3) $\ \ \ \ z_{j}^{(k)} = \sum_{i=0}^{P_{k-1}-1} w_{ji}^{(k)} \cdot y_{i}^{(k-1)} + b_{j}^{(k)}$
+
+represents the linear combination of inputs, weights, and the **bias** term.
+
+The bias is a constant term that allows the Activation Function to shift horizontally, either to the left or right, enabling the modeling of complex data patterns. Mathematically, it is equivalent to the product of the weight $w_{P_{k}j}^{(k)}$ and the virtual input $x_{P_{k}}^{(k)} = 1$.
+
+Using (1) in (3) and writing the bias $b_{j}^{(k)}$ in terms of the weight $w_{P_{k}j}^{(k)}$ we have:
+
+(4) $\ \ \ \ z_{j}^{(k)} = \sum_{i=0}^{P_{k-1}-1} w_{ji}^{(k)} \cdot x_{ji}^{(k)} + w_{jP_{k}}^{(k)} \cdot 1$
+
+Follows a simple C code snippet that illustrates a way to implement the equation (4):
+
+```C
+/* Fully-connected Neural Network:
+ * every neuron in one layer is connected to every neuron in the next layer.
+ */
+
+const int Ph = 7;  // number of neurons in layer h = k-1
+const int Pk = 10; // number of neurons in layer k
+
+float X[Pk][Ph];
+float W[Pk][Ph + 1];
+float Z[Pk];
+float Y[Pk];
+
+// Step 1: load X inputs (layer k) from Y outputs (layer k-1)
+// ...
+
+// Step 2: weighted sum of inputs and weights
+for (int j = 0; j < Pk; ++j) {
+    Z[j] = W[j][Ph];
+
+    for (int i = 0; i < Ph; ++i) {
+        Z[j] += W[j][i] * X[j][i];
+    }
+}
+
+// Step 3: output calculation
+for (int j = 0; j < Pk; ++j) {
+    Y[j] = g(Z[j]);
+}
+```
+
+Regarding the partial derivatives of $y$ and $z$ we have:
+
+(5) $\ \ \ \ \frac{\partial y_{j}^{(k)}}{\partial z_{j}^{(k)}} = \frac{\partial g^{(k)}(z_{j}^{(k)})}{\partial z_{j}^{(k)}} = g'^{(k)}(z_{j}^{(k)})$
+
+
+(6) $\ \ \ \ \frac{\partial z_{j}^{(k)}}{\partial w_{ji}^{(k)}} = y_{i}^{(k-1)}$
+
+(7) $\ \ \ \ \frac{\partial z_{j}^{(k)}}{\partial y_{i}^{(k-1)}} = w_{ji}^{(k)}$
+
+Their usefulness will become evident in the subsequent sections.
+
+### Activation Functions
+Activation Functions are mathematical equations that determine the output of a neural network's node and introduce non-linearity, enabling the network to model complex data patterns.
+
+| Acronym | Full Name                            |
+|---------|--------------------------------------|
+| CNN     | Convolutional Neural Network         |
+| FFN     | Feed-Forward Network                 |
+| SFFN    | Shallow Feed-Forward Network         |
+| RNN     | Recurrent Neural Network             |
+| LSTM    | Long Short-Term Memory (network)     |
+
+Some of the most commonly used Activation Functions and their layer-by-layer applicability are:
+
+| Name       | Applicability                                |
+|------------|----------------------------------------------|
+| LINEAR     | for input layer (inputs value retaining)     |
+| TANH       | for hidden layers (SFFN, RNN, LSTM)          |
+| RELU       | for hidden layers (Deep FFN, CNN)            |
+| LEAKY_RELU | for hidden layers (Deep FFN, CNN)            |
+| PRELU      | for hidden layers (Deep FFN, CNN)            |
+| SWISH      | for hidden layers (Deep FFN, CNN)            |
+| ELU        | for hidden layers (Deep FFN, CNN)            |
+| GELU       | for hidden layers (Deep FFN, Transformer)    |
+| HARD_SWISH | for hidden layers (CNN, mobile models)       |
+| SIGMOID    | for output layer (binary classification)     |
+| SOFTMAX    | for output layer (multi-class classification)|
+
+Normally, the input layer is considered a _virtual layer_, as its neurons do not physically exist in the real implementation of neural networks; instead, the inputs directly feed into the first hidden layer. In a rigorous mathematical representation, the input layer does exist and consists of neurons with a single input, weights of 1.0, no bias, and a LINEAR Activation Function.
+
+An overview of the aforementioned Activation Functions, including their definitions and derivatives, for application in neural networks follows:
+
+| Name | Definition | Derivative |
+|--|-----|-----|
+| LINEAR | $g(z) = z$ | $g'(z) = 1$ |
+| TANH | $g(z) = \tanh(z)$ | $g'(z) = 1 - \tanh^2(z)$ |
+| RELU | $g(z) = \max(0, z)$ | $g'(z) = 0 \ \ \ \text{if } z \leq 0; \ \ \ g'(z) = 1 \ \ \ \text{if } z > 0$ |
+| LEAKY_RELU | $g(z) = \alpha z \ \ \ \text{if } z \leq 0; \ \ \ g(z) = z  \ \ \ \text{if } z > 0$ | $g'(z) = \alpha \ \ \ \text{if } z \leq 0; \ \ \ g'(z) = 1 \ \ \ \text{if } z > 0$ |
+| PRELU | $g(z) = \beta z \ \ \ \text{if } z \leq 0; \ \ \ g(z) = z \ \ \ \text{if } z > 0$ | $g'(z) = \beta \ \ \ \text{if } z \leq 0; \ \ \ g'(z) = 1 \ \ \ \text{if } z > 0$ |
+| SWISH | $g(z) = z \cdot \sigma(z)$ | $g'(z) = g(z) + \sigma(z) [1 - g(z)]$ |
+| ELU | $g(z) = \alpha (e^z - 1) \ \ \ \text{if } z \leq 0; \ \ \ g(z) = z \ \ \ \text{if } z > 0$ | $g'(z) = g(z) + \alpha \ \ \ \ \text{if } z \leq 0; \ \ \ g'(z) = 1 \ \ \ \text{if } z > 0$ |
+| GELU | $g(z) = 0.5 z [1 + \tanh(\sqrt{2/\pi}(z + 0.044715 z^3))]$ | $g'(z) = 0.5 [1 + \tanh(u)] + 0.5 z [1 - \tanh^2(u)] \sqrt{2/\pi}(1 + 0.134145 z^2)$, with $u = \sqrt{2/\pi}(z + 0.044715 z^3)$ |
+| HARD_SWISH | $g(z) = z \cdot \frac{\text{clip}(z + 3, 0, 6)}{6}$ | $g'(z) = 0 \ \text{if } z \leq -3; \ \frac{2z + 3}{6} \ \text{if } -3 < z < 3; \ 1 \ \text{if } z \geq 3$ |
+| SIGMOID | $g(z) = \sigma(z) = \frac{1}{1 + e^{-z}}$ | $g'(z) = \sigma(z) [1 - \sigma(z)]$ |
+| SOFTMAX | $g(z_j) = \frac{e^{(z_j -z_{max})}}{\sum_i e^{(z_i -z_{max})}}$ | $g'(z_j) = g(z_j) [1 - g(z_j)]$ |
+
+Leaky ReLU and PReLU look identical at first, but Leaky ReLU uses a fixed small slope ($\alpha$, typically 0.01) for negative values, while PReLU learns the slope ($\beta$) during training, providing more flexibility. Softmax should be used for the output layer in conjunction with a cross-entropy loss function. GELU (tanh approximation) is a smooth hidden-layer activation that saturates to the identity branch for $z \geq 10$ and to zero for $z \leq -10$, avoiding overflow in its derivative; Hard Swish is the piecewise clamped variant of Swish, using the one-sided subgradient at the $z = \pm 3$ kinks.
 
 ### CNN runner
 
@@ -246,8 +308,8 @@ Simple, beginner-friendly docs for each module:
 
 ## Basic usage flow
 
-1. **Bind** — call the module's `*_vtable()` function once to bind its function
-   pointers (for example, `g_mlp_vtable()`).
+1. **Bind** — call the module's `*_bind()` function once to bind its function
+   pointers (for example, `g_mlp_bind()`).
 2. **Set up** — fill in the struct configuration and point its buffers at
    your own float arrays.
 3. **Create** — call `Create()` to validate the layout and prepare internal
