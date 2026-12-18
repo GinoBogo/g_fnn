@@ -34,8 +34,8 @@
  * - Prefer Init_Weights_Seeded() for reproducible initialization.
  *   Init_Weights() keeps the legacy behavior of seeding from time(NULL):
  *   calls within the same second produce identical weights.
- * - Hot weight updates use the g_mlp_get/set_weights() and
- *   g_mlp_get/set_layer_weights() helpers; setters require a sample
+ * - Hot weight updates use Get_Weights()/Set_Weights() and
+ *   Get_Layer_Weights()/Set_Layer_Weights(); setters require a sample
  *   boundary and apply all-or-nothing validated in-place copies.
  */
 
@@ -98,6 +98,64 @@ typedef struct g_mlp_t {
      * @brief Randomize all weights with an explicit seed (reproducible).
      */
     void (*Init_Weights_Seeded)(struct g_mlp_t *self, float bias, uint32_t seed);
+    /**
+     * @brief Copy all network weights into @p dst.
+     *
+     * Layout: layers 0 .. L-1 in order, each @c page->w row-major with the bias in
+     * the last column of each row. Allowed mid-sample; requires a safe network.
+     *
+     * @param[in]  self   Safe network.
+     * @param[out] dst    Destination buffer; must be non-NULL.
+     * @param[in]  count  Destination length in floats; must equal the total
+     *                    weight count.
+     * @return true on success; false on invalid arguments, size mismatch or
+     *         unsafe network.
+     */
+    bool (*Get_Weights)(const struct g_mlp_t *self, float *dst, int count);
+    /**
+     * @brief Replace all network weights in place.
+     *
+     * Hot weight update: accepted only at a sample boundary. Validates the whole
+     * source buffer (exact count, all finite values) before copying into the
+     * layers in order. On success clears every layer's momentum velocity buffer.
+     * On failure no weights are modified.
+     *
+     * @param[in,out] self   Network to update.
+     * @param[in]     src    Source weights (same layout as Get_Weights).
+     * @param[in]     count  Source length in floats; must equal the total weight
+     *                       count.
+     * @return true on success; false on invalid arguments, unsafe point, size
+     *         mismatch or non-finite source values.
+     */
+    bool (*Set_Weights)(struct g_mlp_t *self, const float *src, int count);
+    /**
+     * @brief Copy one layer's weights into @p dst.
+     *
+     * @param[in]  self       Safe network.
+     * @param[in]  layer_idx  Layer index in [0, layers.len).
+     * @param[out] dst        Destination buffer; must be non-NULL.
+     * @param[in]  count      Destination length in floats; must equal the layer's
+     *                        w.row * w.col.
+     * @return true on success; false on invalid arguments, index, size mismatch
+     *         or unsafe network/layer.
+     */
+    bool (*Get_Layer_Weights)(const struct g_mlp_t *self, int layer_idx, float *dst, int count);
+    /**
+     * @brief Replace one layer's weights in place.
+     *
+     * Hot weight update: accepted only when the whole network is at a sample
+     * boundary. Validates size and finite values before copying; on success clears
+     * only that layer's momentum velocity buffer.
+     *
+     * @param[in,out] self       Network to update.
+     * @param[in]     layer_idx  Layer index in [0, layers.len).
+     * @param[in]     src        Source weights for the layer.
+     * @param[in]     count      Source length in floats; must equal the layer's
+     *                           w.row * w.col.
+     * @return true on success; false on invalid arguments, index, unsafe point,
+     *         size mismatch or non-finite source values.
+     */
+    bool (*Set_Layer_Weights)(struct g_mlp_t *self, int layer_idx, const float *src, int count);
     /**
      * @brief Forward pass over all layers, in order.
      */
@@ -168,68 +226,6 @@ extern void g_mlp_vtable(g_mlp_t *self);
  */
 extern bool g_mlp_pages_check(const g_pages_t *pages);
 
-/**
- * @brief Copy all network weights into @p dst.
- *
- * Layout: layers 0 .. L-1 in order, each @c page->w row-major with the bias in
- * the last column of each row. Allowed mid-sample; requires a safe network.
- *
- * @param[in]  self   Safe network.
- * @param[out] dst    Destination buffer; must be non-NULL.
- * @param[in]  count  Destination length in floats; must equal the total
- *                    weight count.
- * @return true on success; false on invalid arguments, size mismatch or
- *         unsafe network.
- */
-extern bool g_mlp_get_weights(const g_mlp_t *self, float *dst, int count);
-
-/**
- * @brief Replace all network weights in place.
- *
- * Hot weight update: accepted only at a sample boundary. Validates the whole
- * source buffer (exact count, all finite values) before copying into the
- * layers in order. On success clears every layer's momentum velocity buffer.
- * On failure no weights are modified.
- *
- * @param[in,out] self   Network to update.
- * @param[in]     src    Source weights (same layout as
- *                       g_mlp_get_weights).
- * @param[in]     count  Source length in floats; must equal the total weight
- *                       count.
- * @return true on success; false on invalid arguments, unsafe point, size
- *         mismatch or non-finite source values.
- */
-extern bool g_mlp_set_weights(g_mlp_t *self, const float *src, int count);
-
-/**
- * @brief Copy one layer's weights into @p dst.
- *
- * @param[in]  self       Safe network.
- * @param[in]  layer_idx  Layer index in [0, layers.len).
- * @param[out] dst        Destination buffer; must be non-NULL.
- * @param[in]  count      Destination length in floats; must equal the layer's
- *                        w.row * w.col.
- * @return true on success; false on invalid arguments, index, size mismatch
- *         or unsafe network/layer.
- */
-extern bool g_mlp_get_layer_weights(const g_mlp_t *self, int layer_idx, float *dst, int count);
-
-/**
- * @brief Replace one layer's weights in place.
- *
- * Hot weight update: accepted only when the whole network is at a sample
- * boundary. Validates size and finite values before copying; on success clears
- * only that layer's momentum velocity buffer.
- *
- * @param[in,out] self       Network to update.
- * @param[in]     layer_idx  Layer index in [0, layers.len).
- * @param[in]     src        Source weights for the layer.
- * @param[in]     count      Source length in floats; must equal the layer's
- *                           w.row * w.col.
- * @return true on success; false on invalid arguments, index, unsafe point,
- *         size mismatch or non-finite source values.
- */
-extern bool g_mlp_set_layer_weights(g_mlp_t *self, int layer_idx, const float *src, int count);
 
 #endif // G_MLP_H
 

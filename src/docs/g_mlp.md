@@ -34,8 +34,8 @@ This is the main module for classic FNN/MLP-style models in this library.
 - `Create(...)`: builds layers and checks page chaining.
 - `Init_Weights_Seeded(...)`: sets starting weights in a repeatable way.
 - `Step_Forward/Errors/Adjust/Backward`: training/inference steps.
-- `g_mlp_get_weights(...)` / `g_mlp_set_weights(...)`: copy or replace all weights.
-- `g_mlp_get_layer_weights(...)` / `g_mlp_set_layer_weights(...)`: copy or replace one layer.
+- `Get_Weights(...)` / `Set_Weights(...)`: copy or replace all weights.
+- `Get_Layer_Weights(...)` / `Set_Layer_Weights(...)`: copy or replace one layer.
 
 ## Small example (simplified)
 ```c

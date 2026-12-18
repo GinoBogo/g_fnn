@@ -1745,20 +1745,20 @@ static void test_hot_weight_update(void) {
         src[i] = 0.125f * (float)(i + 1);
     }
 
-    CHECK(g_mlp_set_weights(&net, src, total), "hot: network set");
+    CHECK(net.Set_Weights(&net, src, total), "hot: network set");
     CHECK(memcmp(f.st[0].w, src, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 weights set");
     CHECK(memcmp(f.st[1].w, src + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 weights set");
 
-    CHECK(g_mlp_get_weights(&net, dst, total), "hot: network get");
+    CHECK(net.Get_Weights(&net, dst, total), "hot: network get");
     CHECK(memcmp(dst, src, sizeof(float) * (size_t)total) == 0, "hot: network get round trip");
 
-    CHECK(g_mlp_get_layer_weights(&net, 1, dst, n1), "hot: per-layer get");
+    CHECK(net.Get_Layer_Weights(&net, 1, dst, n1), "hot: per-layer get");
     CHECK(memcmp(dst, src + n0, sizeof(float) * (size_t)n1) == 0, "hot: per-layer get round trip");
 
     // Momentum velocity is cleared by a successful network update.
     f.pages[0].velocity.ptr[0] = 0.5f;
     f.pages[1].velocity.ptr[0] = 0.5f;
-    CHECK(g_mlp_set_weights(&net, src, total), "hot: network set clears momentum");
+    CHECK(net.Set_Weights(&net, src, total), "hot: network set clears momentum");
     CHECK(f.pages[0].velocity.ptr[0] == 0.0f && f.pages[1].velocity.ptr[0] == 0.0f, "hot: all velocities cleared");
 
     // Per-layer update clears only the target layer's velocity.
@@ -1770,7 +1770,7 @@ static void test_hot_weight_update(void) {
         one[i] = -0.25f * (float)(i + 1);
     }
 
-    CHECK(g_mlp_set_layer_weights(&net, 1, one, n1), "hot: per-layer set");
+    CHECK(net.Set_Layer_Weights(&net, 1, one, n1), "hot: per-layer set");
     CHECK(memcmp(f.st[1].w, one, sizeof(float) * (size_t)n1) == 0, "hot: per-layer weights set");
     CHECK(f.pages[0].velocity.ptr[0] == 0.5f, "hot: other layer velocity preserved");
     CHECK(f.pages[1].velocity.ptr[0] == 0.0f, "hot: target layer velocity cleared");
@@ -1779,30 +1779,30 @@ static void test_hot_weight_update(void) {
     memcpy(snap, f.st[0].w, sizeof(float) * (size_t)n0);
     memcpy(snap + n0, f.st[1].w, sizeof(float) * (size_t)n1);
 
-    CHECK(!g_mlp_set_weights(&net, NULL, total), "hot: NULL source rejected");
-    CHECK(!g_mlp_set_weights(&net, src, total - 1), "hot: wrong count rejected");
-    CHECK(!g_mlp_get_weights(&net, NULL, total), "hot: NULL destination rejected");
-    CHECK(!g_mlp_get_weights(&net, dst, total - 1), "hot: get wrong count rejected");
-    CHECK(!g_mlp_get_layer_weights(&net, -1, dst, n0), "hot: negative layer index rejected");
-    CHECK(!g_mlp_get_layer_weights(&net, L, dst, n0), "hot: high layer index rejected");
-    CHECK(!g_mlp_set_layer_weights(&net, L, src, n0), "hot: set high layer index rejected");
+    CHECK(!net.Set_Weights(&net, NULL, total), "hot: NULL source rejected");
+    CHECK(!net.Set_Weights(&net, src, total - 1), "hot: wrong count rejected");
+    CHECK(!net.Get_Weights(&net, NULL, total), "hot: NULL destination rejected");
+    CHECK(!net.Get_Weights(&net, dst, total - 1), "hot: get wrong count rejected");
+    CHECK(!net.Get_Layer_Weights(&net, -1, dst, n0), "hot: negative layer index rejected");
+    CHECK(!net.Get_Layer_Weights(&net, L, dst, n0), "hot: high layer index rejected");
+    CHECK(!net.Set_Layer_Weights(&net, L, src, n0), "hot: set high layer index rejected");
 
     src[total - 1] = NAN;
-    CHECK(!g_mlp_set_weights(&net, src, total), "hot: non-finite source rejected");
+    CHECK(!net.Set_Weights(&net, src, total), "hot: non-finite source rejected");
     CHECK(memcmp(f.st[0].w, snap, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 unchanged on failure");
     CHECK(memcmp(f.st[1].w, snap + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 unchanged on failure");
     src[total - 1] = 0.125f * (float)total;
 
     // Updates are rejected mid-sample; reads still work.
-    CHECK(g_mlp_set_weights(&net, src, total), "hot: restore weights before forward");
+    CHECK(net.Set_Weights(&net, src, total), "hot: restore weights before forward");
     memcpy(snap, f.st[0].w, sizeof(float) * (size_t)n0);
     memcpy(snap + n0, f.st[1].w, sizeof(float) * (size_t)n1);
 
     net.Step_Forward(&net);
 
-    CHECK(!g_mlp_set_weights(&net, src, total), "hot: network set rejected mid-sample");
-    CHECK(!g_mlp_set_layer_weights(&net, 0, src, n0), "hot: per-layer set rejected mid-sample");
-    CHECK(g_mlp_get_weights(&net, dst, total), "hot: network get allowed mid-sample");
+    CHECK(!net.Set_Weights(&net, src, total), "hot: network set rejected mid-sample");
+    CHECK(!net.Set_Layer_Weights(&net, 0, src, n0), "hot: per-layer set rejected mid-sample");
+    CHECK(net.Get_Weights(&net, dst, total), "hot: network get allowed mid-sample");
 
     CHECK(memcmp(f.st[0].w, snap, sizeof(float) * (size_t)n0) == 0, "hot: layer 0 unchanged mid-sample");
     CHECK(memcmp(f.st[1].w, snap + n0, sizeof(float) * (size_t)n1) == 0, "hot: layer 1 unchanged mid-sample");
