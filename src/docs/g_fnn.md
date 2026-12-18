@@ -1,0 +1,66 @@
+# `g_fnn` — a chain of layers
+
+## What it is
+`g_fnn` is a full feed-forward neural network made of several layers connected in a row.
+
+The output of one layer becomes the input of the next layer.
+It uses `g_page_t` objects to describe each layer's buffers and settings.
+
+## What it is for
+Use `g_fnn` when you want a normal dense (fully connected) neural network.
+
+This is the main module for classic FNN/MLP-style models in this library.
+
+## How it works (simple flow)
+1. **Bind** the network (`g_fnn_bind`).
+2. Prepare an array of pages (`g_pages_t`), one page per layer.
+   - Pages must be chained correctly (layer output buffer is next layer input buffer).
+3. **Create** the network (`Create`).
+4. Initialize weights:
+   - `Init_Weights_Seeded(...)` (recommended, repeatable)
+   - or `Init_Weights(...)` (older behavior)
+5. For each training sample:
+   - `Step_Forward`
+   - `Step_Errors` (give the expected output)
+   - `Step_Adjust`
+   - `Step_Backward`
+6. **Destroy** the network.
+
+## Main parts
+- `pages`: the pages used by the network.
+- `layers`: the created layers.
+- `loss_type`: loss function setting (for example MSE or cross-entropy).
+- `lr_decay`, `lr_multiplier`, `epochs_trained`: learning-rate schedule state.
+- `Create(...)`: builds layers and checks page chaining.
+- `Init_Weights_Seeded(...)`: sets starting weights in a repeatable way.
+- `Step_Forward/Errors/Adjust/Backward`: training/inference steps.
+- `g_fnn_get_weights(...)` / `g_fnn_set_weights(...)`: copy or replace all weights.
+- `g_fnn_get_layer_weights(...)` / `g_fnn_set_layer_weights(...)`: copy or replace one layer.
+
+## Small example (simplified)
+```c
+#include "g_fnn.h"
+
+g_fnn_t net;
+g_fnn_bind(&net);
+
+if (net.Create(&net, &pages)) {
+    net.Init_Weights_Seeded(&net, 0.0f, 1234u);
+
+    /* set pages[0].x (input) before forward */
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &target);
+    net.Step_Adjust(&net);
+    net.Step_Backward(&net);
+
+    net.Destroy(&net);
+}
+```
+
+## Common mistakes / tips
+- Call `g_fnn_bind()` before `Create()`.
+- You need at least 2 pages (at least input->hidden/output structure).
+- The page buffers must be connected correctly between layers.
+- Use `Init_Weights_Seeded()` if you want the same result every run.
+- Weight-set functions only work at a safe sample boundary and validate the input.
+- `Destroy()` cleans up network-owned layer objects, not your buffers.
