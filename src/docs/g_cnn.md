@@ -33,9 +33,11 @@ It saves you from manually calling every stage in the right order.
 - `pages`: dense-head pages.
 - `dense`: the internal `g_mlp_t` used as the classifier head.
 - `Create(...)`: checks wiring/rules and creates the dense head.
+- `Destroy(...)`: destroys the dense head and resets the runner.
+- `Init_Weights(...)`: initializes weights (legacy time-based seeding).
 - `Init_Weights_Seeded(...)`: initializes dense head and conv stages in a repeatable way.
-- `Step_Forward/Errors/Adjust/Backward`: runs the whole CNN pipeline.
 - `Get_Weights(...)` / `Set_Weights(...)`: copy or replace all trainable weights (conv + dense).
+- `Step_Forward/Errors/Adjust/Backward`: runs the whole CNN pipeline.
 
 ## Small example (simplified)
 ```c

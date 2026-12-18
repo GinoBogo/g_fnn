@@ -32,10 +32,12 @@ This is the main module for classic FNN/MLP-style models in this library.
 - `loss_type`: loss function setting (`LOSS_MSE`, or `LOSS_CROSS_ENTROPY` with a SOFTMAX output layer).
 - `lr_decay`, `lr_multiplier`, `samples_trained`: learning-rate schedule state (one step per sample).
 - `Create(...)`: builds layers and checks page chaining.
+- `Destroy(...)`: destroys network-owned layer objects and resets the network.
+- `Init_Weights(...)`: sets starting weights (legacy time-based seeding).
 - `Init_Weights_Seeded(...)`: sets starting weights in a repeatable way.
-- `Step_Forward/Errors/Adjust/Backward`: training/inference steps.
 - `Get_Weights(...)` / `Set_Weights(...)`: copy or replace all weights.
 - `Get_Layer_Weights(...)` / `Set_Layer_Weights(...)`: copy or replace one layer.
+- `Step_Forward/Errors/Adjust/Backward`: training/inference steps.
 
 ## Small example (simplified)
 ```c

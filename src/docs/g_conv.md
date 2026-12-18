@@ -99,7 +99,14 @@ index = (1 * 3 + 2) * 3 + 1; /* = 16 */
 - **Parameters**: `w` (filter weights), `b` (biases).
 - **Activation**: `af_type`, `af_args` (only supported elementwise activations).
 - **Training helpers**: `lr`, `mse`, step-order flags.
+- `Create(...)`: validates settings/buffers and computes output dimensions.
+- `Destroy(...)`: resets the layer state.
+- `Init_Weights(...)`: sets starting weights.
 - `Get_Weights(...)` / `Set_Weights(...)`: copy or replace weights+biases.
+- `Step_Forward(...)`: runs convolution and activation.
+- `Step_Errors(...)`: propagates gradients to the input.
+- `Step_Adjust(...)`: adjusts the learning rate.
+- `Step_Backward(...)`: updates weights and biases.
 
 ## Small example (simplified)
 ```c

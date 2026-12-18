@@ -31,8 +31,11 @@ This layer has **no trainable weights**.
 - **Buffers**: `x` (input), `y` (output), `de_dy`, optional `de_dx`.
 - `argmax`: stores which input position was the max for each output.
 - `Create(...)`: validates sizes and buffers.
+- `Destroy(...)`: resets the layer state.
 - `Step_Forward(...)`: picks max values.
 - `Step_Errors(...)`: sends gradients back to the winning input positions.
+- `Step_Adjust(...)`: no-op (pooling has no weights).
+- `Step_Backward(...)`: no-op; keeps step state consistent.
 
 ## Small example (simplified)
 ```c
