@@ -1,3 +1,14 @@
+# g_nnet Library
+
+A small, dependency-free C library for building and training neural networks on
+low-resource hardware and MCUs. Features explicit memory ownership, built-in
+backpropagation for on-device learning, an object-oriented C API using function
+pointers, on-the-fly weight replacement, 13 activation functions, two loss
+functions (MSE and cross-entropy), reproducible seeded weight initialization,
+and hot weight updates.
+
+See [`src/README.md`](src/README.md) for the C neural network library documentation.
+
 # Feedforward Neural Network
 ##### Personal notes and reflections
 
