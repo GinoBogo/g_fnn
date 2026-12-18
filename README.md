@@ -9,8 +9,8 @@ core around 300 MHz is typical equipment. A long-term goal is to support
 large language models (LLMs) on such hardware.
 
 The project name is `g_nnet`. Its dense feed-forward network module is
-named `g_fnn` (`g_fnn_t`), while `g_cnn` provides convolutional building
-blocks.
+named `g_mlp` (`g_mlp_t`), a Multi-Layer Perceptron, while `g_cnn` provides
+convolutional building blocks.
 
 **Explicit memory ownership.** Every float buffer is caller-owned and passed
 in directly, and the library works on it in place. It never allocates,
@@ -42,14 +42,13 @@ If you are new to neural networks, here are the basic ideas:
 
 ## Core building blocks
 
-### Dense feed-forward network (`g_fnn`)
+### MLP - Multi-Layer Perceptron
 
-A dense (fully connected) layer connects every neuron to every output of the
-previous layer. Each neuron combines all its inputs using its weights and
-bias, then applies an activation function. Dense layers work well on flat
-data, such as a table of measurements, and usually form the final decision
-part of a network. The `g_fnn` module chains these layers into a dense
-feed-forward network.
+A Multi-Layer Perceptron (MLP) chains dense, fully connected layers: each
+neuron connects to every output of the previous layer, combines its inputs
+with weights and a bias, and applies an activation function. Such layers
+suit flat data, such as measurements in a table, and often form the network’s
+final decision stage. The `g_mlp` module implements this architecture.
 
 ### Convolution layers
 
@@ -173,7 +172,7 @@ Softmax cannot be used there.
 
 ## Measuring error
 
-The dense `g_fnn` network supports two loss functions:
+The dense `g_mlp` network supports two loss functions:
 
 - **Mean squared error (MSE)** — The average squared difference between the
   guess and the correct answer. The default; suits regression.
@@ -193,8 +192,8 @@ The library can replace trained weights in a running model, for example to
 push an update from a ground station to a satellite. Updates stay in place
 and never allocate or re-alias buffers.
 
-- **API**: use `g_layer_set_weights`, `g_fnn_set_weights`,
-  `g_fnn_set_layer_weights`, `g_conv_set_weights`, or
+- **API**: use `g_layer_set_weights`, `g_mlp_set_weights`,
+  `g_mlp_set_layer_weights`, `g_conv_set_weights`, or
   `g_cnn_set_weights`. Read current weights back with the matching
   `*_get_weights` functions.
 - **Layout**: dense layers store weights row-major with the bias in the last
@@ -218,7 +217,7 @@ and never allocate or re-alias buffers.
 | `g_random.*` | Seeded pseudo-random generator used to initialize weights. |
 | `g_neuron.*` | One neuron: pre-activation, activation, and derivatives. |
 | `g_layer.*` | A layer of neurons bound to one page. |
-| `g_fnn.*` | A dense feed-forward network made of chained layers. |
+| `g_mlp.*` | A dense feed-forward network made of chained layers. |
 | `g_conv.*` | 2-D convolution layer with training support. |
 | `g_pool.*` | 2-D max-pooling layer. |
 | `g_cnn.*` | CNN runner: convolution/pooling stages plus a dense head. |
@@ -232,7 +231,7 @@ Simple, beginner-friendly docs for each module:
 
 - [`g_neuron`](src/docs/g_neuron.md) — one neuron (smallest calculation unit)
 - [`g_layer`](src/docs/g_layer.md) — a group of neurons (one layer)
-- [`g_fnn`](src/docs/g_fnn.md) — a dense feed-forward network made of chained layers
+- [`g_mlp`](src/docs/g_mlp.md) — a dense feed-forward network made of chained layers
 - [`g_conv`](src/docs/g_conv.md) — 2D convolution layer (kernels/filters)
 - [`g_pool`](src/docs/g_pool.md) — 2D max-pooling layer
 - [`g_cnn`](src/docs/g_cnn.md) — CNN runner (conv/pool stages + dense head)
@@ -242,7 +241,7 @@ Simple, beginner-friendly docs for each module:
 ## Basic usage flow
 
 1. **Bind** — call the module's `*_bind()` function once to bind its function
-   pointers (for example, `g_fnn_bind()`).
+   pointers (for example, `g_mlp_bind()`).
 2. **Set up** — fill in the struct configuration and point its buffers at
    your own float arrays.
 3. **Create** — call `Create()` to validate the layout and prepare internal

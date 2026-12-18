@@ -5,7 +5,7 @@
 
 It connects:
 - a list of convolution/pooling stages (`g_conv`, `g_pool`)
-- a dense (fully connected) network head (`g_fnn`) at the end
+- a dense (fully connected) network head (`g_mlp`) at the end
 
 ## What it is for
 Use `g_cnn` when you want a full CNN flow:
@@ -31,7 +31,7 @@ It saves you from manually calling every stage in the right order.
 ## Main parts
 - `stages` / `stages_len`: ordered list of CNN stages.
 - `pages`: dense-head pages.
-- `dense`: the internal `g_fnn_t` used as the classifier head.
+- `dense`: the internal `g_mlp_t` used as the classifier head.
 - `Create(...)`: checks wiring/rules and creates the dense head.
 - `Init_Weights_Seeded(...)`: initializes dense head and conv stages in a repeatable way.
 - `Step_Forward/Errors/Adjust/Backward`: runs the whole CNN pipeline.

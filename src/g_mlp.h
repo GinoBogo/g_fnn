@@ -1,15 +1,15 @@
 /**
- * @file g_fnn.h
- * @brief Feed-forward network over chained pages: creation, initialization and
- *        the per-sample training steps.
+ * @file g_mlp.h
+ * @brief Multi-Layer Perceptron (MLP) over chained pages: creation,
+ *        initialization and the per-sample training steps.
  *
  * @date December, 2024
  *
  * @author Gino Francesco Bogo
  */
 
-#ifndef G_FNN_H
-#define G_FNN_H
+#ifndef G_MLP_H
+#define G_MLP_H
 
 #include <stdbool.h> // bool
 #include <stdint.h>  // uint32_t
@@ -18,7 +18,7 @@
 
 /*
  * Contract:
- * - Call g_fnn_bind() exactly once per object (or again after Destroy),
+ * - Call g_mlp_bind() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live network is unsupported.
  * - Training steps must run in order per sample:
  *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
@@ -26,15 +26,15 @@
  * - Prefer Init_Weights_Seeded() for reproducible initialization.
  *   Init_Weights() keeps the legacy behavior of seeding from time(NULL):
  *   calls within the same second produce identical weights.
- * - Hot weight updates use the g_fnn_get/set_weights() and
- *   g_fnn_get/set_layer_weights() helpers; setters require a sample
+ * - Hot weight updates use the g_mlp_get/set_weights() and
+ *   g_mlp_get/set_layer_weights() helpers; setters require a sample
  *   boundary and apply all-or-nothing validated in-place copies.
  */
 
 // -----------------------------------------------------------------------------
 // SECTION: public types
 
-typedef struct g_fnn_t {
+typedef struct g_mlp_t {
     // variables
     g_pages_t *pages;
     g_layers_t layers;
@@ -49,44 +49,44 @@ typedef struct g_fnn_t {
     /**
      * @brief Create one layer per page and verify page chaining.
      */
-    bool (*Create)(struct g_fnn_t *self, g_pages_t *pages);
+    bool (*Create)(struct g_mlp_t *self, g_pages_t *pages);
     /**
      * @brief Destroy all layers and free the layer-owned array.
      */
-    void (*Destroy)(struct g_fnn_t *self);
+    void (*Destroy)(struct g_mlp_t *self);
     /**
      * @brief Randomize all weights (legacy time(NULL) seeding).
      */
-    void (*Init_Weights)(struct g_fnn_t *self, float bias);
+    void (*Init_Weights)(struct g_mlp_t *self, float bias);
     /**
      * @brief Randomize all weights with an explicit seed (reproducible).
      */
-    void (*Init_Weights_Seeded)(struct g_fnn_t *self, float bias, uint32_t seed);
+    void (*Init_Weights_Seeded)(struct g_mlp_t *self, float bias, uint32_t seed);
     /**
      * @brief Forward pass over all layers, in order.
      */
-    void (*Step_Forward)(struct g_fnn_t *self);
+    void (*Step_Forward)(struct g_mlp_t *self);
     /**
      * @brief Seed output MSE gradient and propagate errors backwards.
      */
-    void (*Step_Errors)(struct g_fnn_t *self, f_vector_t *actual_outputs);
+    void (*Step_Errors)(struct g_mlp_t *self, f_vector_t *actual_outputs);
     /**
      * @brief Adjust every layer's learning rate, in order.
      */
-    void (*Step_Adjust)(struct g_fnn_t *self);
+    void (*Step_Adjust)(struct g_mlp_t *self);
     /**
      * @brief Apply every layer's SGD update, in reverse order.
      */
-    void (*Step_Backward)(struct g_fnn_t *self);
+    void (*Step_Backward)(struct g_mlp_t *self);
 
     // intrinsic
     bool _is_safe;
-} g_fnn_t;
+} g_mlp_t;
 
-typedef struct g_fnns_t {
-    g_fnn_t *ptr;
+typedef struct g_mlps_t {
+    g_mlp_t *ptr;
     int          len;
-} g_fnns_t;
+} g_mlps_t;
 
 // -----------------------------------------------------------------------------
 // SECTION: public API
@@ -100,7 +100,7 @@ typedef struct g_fnns_t {
  *
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
-extern void g_fnn_bind(g_fnn_t *self);
+extern void g_mlp_bind(g_mlp_t *self);
 
 /**
  * @brief Validate a page array before network creation.
@@ -113,7 +113,7 @@ extern void g_fnn_bind(g_fnn_t *self);
  * @return true if and only if all conditions hold. Per-page invariants are
  *         checked separately during creation (g_layer_page_check).
  */
-extern bool g_fnn_pages_check(g_pages_t *pages);
+extern bool g_mlp_pages_check(g_pages_t *pages);
 
 /**
  * @brief Copy all network weights into @p dst.
@@ -128,7 +128,7 @@ extern bool g_fnn_pages_check(g_pages_t *pages);
  * @return true on success; false on invalid arguments, size mismatch or
  *         unsafe network.
  */
-extern bool g_fnn_get_weights(const g_fnn_t *self, float *dst, int count);
+extern bool g_mlp_get_weights(const g_mlp_t *self, float *dst, int count);
 
 /**
  * @brief Replace all network weights in place.
@@ -140,13 +140,13 @@ extern bool g_fnn_get_weights(const g_fnn_t *self, float *dst, int count);
  *
  * @param[in,out] self   Network to update.
  * @param[in]     src    Source weights (same layout as
- *                       g_fnn_get_weights).
+ *                       g_mlp_get_weights).
  * @param[in]     count  Source length in floats; must equal the total weight
  *                       count.
  * @return true on success; false on invalid arguments, unsafe point, size
  *         mismatch or non-finite source values.
  */
-extern bool g_fnn_set_weights(g_fnn_t *self, const float *src, int count);
+extern bool g_mlp_set_weights(g_mlp_t *self, const float *src, int count);
 
 /**
  * @brief Copy one layer's weights into @p dst.
@@ -159,7 +159,7 @@ extern bool g_fnn_set_weights(g_fnn_t *self, const float *src, int count);
  * @return true on success; false on invalid arguments, index, size mismatch
  *         or unsafe network/layer.
  */
-extern bool g_fnn_get_layer_weights(const g_fnn_t *self, int layer_idx, float *dst, int count);
+extern bool g_mlp_get_layer_weights(const g_mlp_t *self, int layer_idx, float *dst, int count);
 
 /**
  * @brief Replace one layer's weights in place.
@@ -176,9 +176,9 @@ extern bool g_fnn_get_layer_weights(const g_fnn_t *self, int layer_idx, float *d
  * @return true on success; false on invalid arguments, index, unsafe point,
  *         size mismatch or non-finite source values.
  */
-extern bool g_fnn_set_layer_weights(g_fnn_t *self, int layer_idx, const float *src, int count);
+extern bool g_mlp_set_layer_weights(g_mlp_t *self, int layer_idx, const float *src, int count);
 
-#endif // G_FNN_H
+#endif // G_MLP_H
 
 // -----------------------------------------------------------------------------
 // End of File

@@ -52,7 +52,7 @@ def validate_filename(value, default=None):
     existing file: an empty value falls back to the default, and if the
     chosen path already exists, _1, _2, ... is appended until it is free."""
     if not value:
-        value = default or "fnn_dataset.set"
+        value = default or "mlp_dataset.set"
 
     # Add .set extension if not present
     if not value.endswith(".set"):
@@ -147,10 +147,10 @@ def main():
         "--error-max", type=float, help="Maximum noise error, 0.0 <= value < 0.5"
     )
     parser.add_argument(
-        "--dataset-file", help="Dataset filename (default: fnn_dataset.set)"
+        "--dataset-file", help="Dataset filename (default: mlp_dataset.set)"
     )
     parser.add_argument(
-        "--outputs-file", help="Outputs filename (default: fnn_outputs.set)"
+        "--outputs-file", help="Outputs filename (default: mlp_outputs.set)"
     )
     parser.add_argument("--seed", type=int, help="Random seed (default: current time)")
     args = parser.parse_args()
@@ -205,20 +205,20 @@ def main():
     )
 
     dataset_file = (
-        validate_filename(args.dataset_file, "fnn_dataset.set")
+        validate_filename(args.dataset_file, "mlp_dataset.set")
         if args.dataset_file
         else get_input(
-            " Enter dataset filename (default: fnn_dataset.set): ",
-            validate=lambda x: validate_filename(x, "fnn_dataset.set"),
+            " Enter dataset filename (default: mlp_dataset.set): ",
+            validate=lambda x: validate_filename(x, "mlp_dataset.set"),
         )
     )
 
     outputs_file = (
-        validate_filename(args.outputs_file, "fnn_outputs.set")
+        validate_filename(args.outputs_file, "mlp_outputs.set")
         if args.outputs_file
         else get_input(
-            " Enter outputs filename (default: fnn_outputs.set): ",
-            validate=lambda x: validate_filename(x, "fnn_outputs.set"),
+            " Enter outputs filename (default: mlp_outputs.set): ",
+            validate=lambda x: validate_filename(x, "mlp_outputs.set"),
         )
     )
 

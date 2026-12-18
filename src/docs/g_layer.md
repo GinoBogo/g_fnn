@@ -13,7 +13,7 @@ When layers are chained, one layer's output vector (`y`) becomes the next layer'
 ## What it is for
 Use `g_layer` when you want one neural-network layer.
 
-You can use it directly, but most of the time `g_fnn` manages layers for you.
+You can use it directly, but most of the time `g_mlp` manages layers for you.
 
 ## How it works (simple flow)
 1. **Bind** the layer (`g_layer_bind`).
@@ -101,7 +101,7 @@ if (hidden.Create(&hidden, &p0, 0) && output.Create(&output, &p1, 1)) {
     hidden.Step_Forward(&hidden);
     output.Step_Forward(&output);
 
-    /* Seed output error (normally done by g_fnn). */
+    /* Seed output error (normally done by g_mlp). */
     de1[0] = 2.0f * (y1[0] - target[0]);
 
     /* Backprop/update hidden layer (uses next layer context). */

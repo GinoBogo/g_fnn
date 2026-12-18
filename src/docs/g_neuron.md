@@ -73,4 +73,4 @@ if (neuron.Create(&neuron, &page, 0)) {
 - Call `g_neuron_bind()` before `Create()`.
 - The page buffers are owned by you (the caller), not by the neuron.
 - `Destroy()` resets the object; it does **not** `free()` your buffers.
-- If you are building a normal network, prefer using `g_layer` / `g_fnn` instead of calling neurons manually.
+- If you are building a normal network, prefer using `g_layer` / `g_mlp` instead of calling neurons manually.

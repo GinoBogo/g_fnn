@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(g_fnn_iris VERSION 1.0)
+project(g_mlp_cnn_shapes VERSION 1.0)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -19,18 +19,21 @@ include_directories(
 )
 
 add_executable(
-    "g_fnn_iris"
+    "g_mlp_cnn_shapes"
     "../data_reader.c"
     "../data_writer.c"
     "../../src/g_page.c"
     "../../src/g_neuron.c"
     "../../src/g_layer.c"
-    "../../src/g_fnn.c"
+    "../../src/g_mlp.c"
     "../../src/g_random.c"
-    "fnn_layout.c"
+    "../../src/g_conv.c"
+    "../../src/g_pool.c"
+    "../../src/g_cnn.c"
+    "cnn_layout.c"
     "main.c"
 )
 
-target_link_libraries("g_fnn_iris" m)
+target_link_libraries("g_mlp_cnn_shapes" m)
 
-# target_compile_definitions(g_fnn_iris PUBLIC MY_MACRO=1)
+# target_compile_definitions(g_mlp_cnn_shapes PUBLIC MY_MACRO=1)

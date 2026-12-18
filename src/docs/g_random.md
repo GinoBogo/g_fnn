@@ -40,4 +40,4 @@ int main(void) {
 - This random generator uses **global state** (shared process-wide).
 - It is **not thread-safe**.
 - Use the same seed when you want the same results.
-- `g_fnn_init_weights_seeded(...)` also uses seeding for reproducible network initialization (usually the easier option for full networks).
+- `Init_Weights_Seeded(...)` also uses seeding for reproducible network initialization (usually the easier option for full networks).

@@ -13,13 +13,13 @@
 
 #include "data_reader.h"
 #include "data_writer.h"
-#include "g_fnn.h"
+#include "g_mlp.h"
 
 // -----------------------------------------------------------------------------
 // Neural Network Layout
 // -----------------------------------------------------------------------------
 
-#include "fnn_layout.h"
+#include "mlp_layout.h"
 
 // -----------------------------------------------------------------------------
 // Error Codes & Network Modes
@@ -43,11 +43,11 @@ typedef enum {
 // File Handles
 // -----------------------------------------------------------------------------
 
-char *fnn_weights_cfg = "fnn_weights.cfg";
-char *fnn_dataset_set = "fnn_dataset.set1";
-char *fnn_outputs_set = "fnn_output.set1";
-char *fnn_weights_out = "fnn_weights.out";
-char *fnn_outputs_out = "fnn_outputs.out";
+char *mlp_weights_cfg = "mlp_weights.cfg";
+char *mlp_dataset_set = "mlp_dataset.set1";
+char *mlp_outputs_set = "mlp_outputs.set1";
+char *mlp_weights_out = "mlp_weights.out";
+char *mlp_outputs_out = "mlp_outputs.out";
 
 FILE *file_weights_cfg = NULL;
 FILE *file_dataset_set = NULL;
@@ -93,21 +93,21 @@ static void save_weights_to_file(FILE *file, g_pages_t *pages) {
     }
 }
 
-static void training_mode(g_fnn_t *network, g_pages_t *pages) {
+static void training_mode(g_mlp_t *network, g_pages_t *pages) {
     // layer 3: actual outputs
     f_vector_t actual_outputs;
     actual_outputs.ptr = &OUT_YT[0];
     actual_outputs.len = SIZEOF(OUT_YT);
 
     // load outputs from file
-    file_outputs_set = data_reader_open(fnn_outputs_set);
+    file_outputs_set = data_reader_open(mlp_outputs_set);
     if (file_outputs_set == NULL) {
         network->Destroy(network);
         exit(ERR_FILE);
     }
 
     // save weights to file
-    file_weights_out = data_writer_open(fnn_weights_out);
+    file_weights_out = data_writer_open(mlp_weights_out);
     if (file_weights_out == NULL) {
         network->Destroy(network);
         exit(ERR_FILE);
@@ -151,7 +151,7 @@ static void training_mode(g_fnn_t *network, g_pages_t *pages) {
 // Network Mode: INFERENCE
 // -----------------------------------------------------------------------------
 
-static void inference_mode(g_fnn_t *network, g_pages_t *pages) {
+static void inference_mode(g_mlp_t *network, g_pages_t *pages) {
     // load dataset from file
     while (data_reader_next_vector(file_dataset_set, &pages->ptr[0].x)) {
         network->Step_Forward(network);
@@ -169,14 +169,14 @@ static void inference_mode(g_fnn_t *network, g_pages_t *pages) {
 // Network Mode: VALIDATION
 // -----------------------------------------------------------------------------
 
-static void validation_mode(g_fnn_t *network, g_pages_t *pages) {
+static void validation_mode(g_mlp_t *network, g_pages_t *pages) {
     // layer 3: actual outputs
     f_vector_t actual_outputs;
     actual_outputs.ptr = &OUT_YT[0];
     actual_outputs.len = SIZEOF(OUT_YT);
 
     // load outputs from file
-    file_outputs_set = data_reader_open(fnn_outputs_set);
+    file_outputs_set = data_reader_open(mlp_outputs_set);
     if (file_outputs_set == NULL) {
         network->Destroy(network);
         exit(ERR_FILE);
@@ -289,18 +289,18 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
             fprintf(stderr, "  -v, --valid               Run in validation mode\n");
             fprintf(stderr, "  -h, --help                Show this help message\n");
             fprintf(stderr, "Options:\n");
-            fprintf(stderr, "  -w, --weights-cfg <file>  The weights cfg file (default: %s)\n", fnn_weights_cfg);
-            fprintf(stderr, "  -d, --dataset-set <file>  The dataset set file (default: %s)\n", fnn_dataset_set);
-            fprintf(stderr, "  -s, --outputs-set <file>  The outputs set file (default: %s)\n", fnn_outputs_set);
-            fprintf(stderr, "  -x, --weights-out <file>  The weights out file (default: %s)\n", fnn_weights_out);
-            fprintf(stderr, "  -o, --outputs-out <file>  The outputs out file (default: %s)\n", fnn_outputs_out);
+            fprintf(stderr, "  -w, --weights-cfg <file>  The weights cfg file (default: %s)\n", mlp_weights_cfg);
+            fprintf(stderr, "  -d, --dataset-set <file>  The dataset set file (default: %s)\n", mlp_dataset_set);
+            fprintf(stderr, "  -s, --outputs-set <file>  The outputs set file (default: %s)\n", mlp_outputs_set);
+            fprintf(stderr, "  -x, --weights-out <file>  The weights out file (default: %s)\n", mlp_weights_out);
+            fprintf(stderr, "  -o, --outputs-out <file>  The outputs out file (default: %s)\n", mlp_outputs_out);
             // clang-format on
             exit(ERR_NONE);
         }
 
         else if ((strcmp(arg, "--weights-cfg") == 0) || (strcmp(arg, "-w") == 0)) {
             if (i + 1 < argc) {
-                fnn_weights_cfg = argv[++i];
+                mlp_weights_cfg = argv[++i];
             } else {
                 fprintf(stderr, "Error: Missing argument for --weights-cfg\n");
                 exit(ERR_ARGS);
@@ -309,7 +309,7 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
 
         else if ((strcmp(arg, "--dataset-set") == 0) || (strcmp(arg, "-d") == 0)) {
             if (i + 1 < argc) {
-                fnn_dataset_set = argv[++i];
+                mlp_dataset_set = argv[++i];
             } else {
                 fprintf(stderr, "Error: Missing argument for --dataset-set\n");
                 exit(ERR_ARGS);
@@ -318,7 +318,7 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
 
         else if ((strcmp(arg, "--outputs-set") == 0) || (strcmp(arg, "-s") == 0)) {
             if (i + 1 < argc) {
-                fnn_outputs_set = argv[++i];
+                mlp_outputs_set = argv[++i];
             } else {
                 fprintf(stderr, "Error: Missing argument for --outputs-set\n");
                 exit(ERR_ARGS);
@@ -327,7 +327,7 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
 
         else if ((strcmp(arg, "--weights-out") == 0) || (strcmp(arg, "-x") == 0)) {
             if (i + 1 < argc) {
-                fnn_weights_out = argv[++i];
+                mlp_weights_out = argv[++i];
             } else {
                 fprintf(stderr, "Error: Missing argument for --weights-out\n");
                 exit(ERR_ARGS);
@@ -336,7 +336,7 @@ static void process_arguments(int argc, char *argv[], network_modes_t *mode) {
 
         else if ((strcmp(arg, "--outputs-out") == 0) || (strcmp(arg, "-o") == 0)) {
             if (i + 1 < argc) {
-                fnn_outputs_out = argv[++i];
+                mlp_outputs_out = argv[++i];
             } else {
                 fprintf(stderr, "Error: Missing argument for --outputs-out\n");
                 exit(ERR_ARGS);
@@ -370,24 +370,24 @@ int main(int argc, char *argv[]) {
     switch (network_mode) {
         case TRAINING:
             printf("Network mode: training\n");
-            printf(" ―→█   Weights file: %s\n", fnn_weights_cfg);
-            printf(" ―→█   Dataset file: %s\n", fnn_dataset_set);
-            printf(" ―→█   Outputs file: %s\n", fnn_outputs_set);
-            printf("   █―→ Weights file: %s\n", fnn_weights_out);
-            printf("   █―→ Outputs file: %s\n", fnn_outputs_out);
+            printf(" ―→█   Weights file: %s\n", mlp_weights_cfg);
+            printf(" ―→█   Dataset file: %s\n", mlp_dataset_set);
+            printf(" ―→█   Outputs file: %s\n", mlp_outputs_set);
+            printf("   █―→ Weights file: %s\n", mlp_weights_out);
+            printf("   █―→ Outputs file: %s\n", mlp_outputs_out);
             break;
         case INFERENCE:
             printf("Network mode: inference\n");
-            printf(" ―→█   Weights file: %s\n", fnn_weights_cfg);
-            printf(" ―→█   Dataset file: %s\n", fnn_dataset_set);
-            printf("   █―→ Outputs file: %s\n", fnn_outputs_out);
+            printf(" ―→█   Weights file: %s\n", mlp_weights_cfg);
+            printf(" ―→█   Dataset file: %s\n", mlp_dataset_set);
+            printf("   █―→ Outputs file: %s\n", mlp_outputs_out);
             break;
         case VALIDATION:
             printf("Network mode: validation\n");
-            printf(" ―→█   Weights file: %s\n", fnn_weights_cfg);
-            printf(" ―→█   Dataset file: %s\n", fnn_dataset_set);
-            printf(" ―→█   Outputs file: %s\n", fnn_outputs_set);
-            printf("   █―→ Outputs file: %s\n", fnn_outputs_out);
+            printf(" ―→█   Weights file: %s\n", mlp_weights_cfg);
+            printf(" ―→█   Dataset file: %s\n", mlp_dataset_set);
+            printf(" ―→█   Outputs file: %s\n", mlp_outputs_set);
+            printf("   █―→ Outputs file: %s\n", mlp_outputs_out);
             break;
         default:
             exit(ERR_ARGS);
@@ -397,21 +397,21 @@ int main(int argc, char *argv[]) {
     atexit(cleanup_resources);
 
     // network layout & structure
-    g_pages_t pages = fnn_layout_to_pages();
+    g_pages_t pages = mlp_layout_to_pages();
 
-    g_fnn_t network;
+    g_mlp_t network;
 
-    g_fnn_bind(&network);
+    g_mlp_bind(&network);
 
     if (network.Create(&network, &pages)) {
         // load weights from file
-        file_weights_cfg = data_reader_open(fnn_weights_cfg);
+        file_weights_cfg = data_reader_open(mlp_weights_cfg);
         if (file_weights_cfg == NULL) {
-            printf("[ALERT] Creating random weights file '%s'...\n", fnn_weights_cfg);
+            printf("[ALERT] Creating random weights file '%s'...\n", mlp_weights_cfg);
             network.Init_Weights(&network, 0.5f);
 
             // save random weights to file
-            file_weights_cfg = data_writer_open(fnn_weights_cfg);
+            file_weights_cfg = data_writer_open(mlp_weights_cfg);
             if (file_weights_cfg == NULL) {
                 exit(ERR_FILE);
             }
@@ -427,14 +427,14 @@ int main(int argc, char *argv[]) {
         }
 
         // load dataset from file
-        file_dataset_set = data_reader_open(fnn_dataset_set);
+        file_dataset_set = data_reader_open(mlp_dataset_set);
         if (file_dataset_set == NULL) {
             network.Destroy(&network);
             exit(ERR_FILE);
         }
 
         // save outputs to file
-        file_outputs_out = data_writer_open(fnn_outputs_out);
+        file_outputs_out = data_writer_open(mlp_outputs_out);
         if (file_outputs_out == NULL) {
             network.Destroy(&network);
             exit(ERR_FILE);

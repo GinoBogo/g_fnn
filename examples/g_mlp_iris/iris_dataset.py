@@ -299,23 +299,23 @@ def main():
     )
     parser.add_argument(
         "--dataset-file",
-        default="fnn_dataset.set1",
-        help="Training dataset filename (default: fnn_dataset.set1)",
+        default="mlp_dataset.set1",
+        help="Training dataset filename (default: mlp_dataset.set1)",
     )
     parser.add_argument(
         "--outputs-file",
-        default="fnn_output.set1",
-        help="Training outputs filename (default: fnn_output.set1)",
+        default="mlp_outputs.set1",
+        help="Training outputs filename (default: mlp_outputs.set1)",
     )
     parser.add_argument(
         "--test-dataset-file",
-        default="fnn_dataset.set2",
-        help="Test dataset filename (default: fnn_dataset.set2)",
+        default="mlp_dataset.set2",
+        help="Test dataset filename (default: mlp_dataset.set2)",
     )
     parser.add_argument(
         "--test-outputs-file",
-        default="fnn_output.set2",
-        help="Test outputs filename (default: fnn_output.set2)",
+        default="mlp_outputs.set2",
+        help="Test outputs filename (default: mlp_outputs.set2)",
     )
     parser.add_argument("--seed", type=int, help="Random seed (default: current time)")
     args = parser.parse_args()

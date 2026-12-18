@@ -187,8 +187,8 @@ The library can replace trained weights in a running model, for example to
 push an update from a ground station to a satellite. Updates stay in place
 and never allocate or re-alias buffers.
 
-- **API**: use `g_layer_set_weights`, `g_fnn_set_weights`,
-  `g_fnn_set_layer_weights`, `g_conv_set_weights`, or
+- **API**: use `g_layer_set_weights`, `g_mlp_set_weights`,
+  `g_mlp_set_layer_weights`, `g_conv_set_weights`, or
   `g_cnn_set_weights`. Read current weights back with the matching
   `*_get_weights` functions.
 - **Layout**: dense layers store weights row-major with the bias in the last
@@ -212,7 +212,7 @@ and never allocate or re-alias buffers.
 | `g_random.*` | Seeded pseudo-random generator used to initialize weights. |
 | `g_neuron.*` | One neuron: pre-activation, activation, and derivatives. |
 | `g_layer.*` | A layer of neurons bound to one page. |
-| `g_fnn.*` | A dense network made of chained layers. |
+| `g_mlp.*` | A dense network made of chained layers. |
 | `g_conv.*` | 2-D convolution layer with training support. |
 | `g_pool.*` | 2-D max-pooling layer. |
 | `g_cnn.*` | CNN runner: convolution/pooling stages plus a dense head. |
@@ -226,7 +226,7 @@ Simple, beginner-friendly docs for each module:
 
 - [`g_neuron`](docs/g_neuron.md) — one neuron (smallest calculation unit)
 - [`g_layer`](docs/g_layer.md) — a group of neurons (one layer)
-- [`g_fnn`](docs/g_fnn.md) — a dense network made of chained layers
+- [`g_mlp`](docs/g_mlp.md) — a dense network made of chained layers
 - [`g_conv`](docs/g_conv.md) — 2D convolution layer (kernels/filters)
 - [`g_pool`](docs/g_pool.md) — 2D max-pooling layer
 - [`g_cnn`](docs/g_cnn.md) — CNN runner (conv/pool stages + dense head)

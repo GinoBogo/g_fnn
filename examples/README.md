@@ -1,8 +1,9 @@
 # Examples
 
-Example applications for the `g_fnn` feed-forward library (in `../src/`).
-Each example lives in its own subdirectory with its own build target and
-assets; helpers shared between examples live at this level.
+Example applications for the `g_nnet` library in `../src/`, including
+feed-forward (`g_mlp`) and convolutional (`g_cnn`) networks. Each example
+lives in its own subdirectory with its own build target and assets; helpers
+shared between examples live at this level.
 
 ## Contents
 
@@ -11,8 +12,8 @@ Shared utilities:
 | Path | Description |
 |---|---|
 | `data_reader.{c,h}`, `data_writer.{c,h}` | Float vector/matrix text IO. Reader skips `#` comment lines; writer emits `#` remark lines and `%14.6e` comma-separated values. |
-| `generate_fnn_layout.py` | Generates `fnn_layout.h/.c`: static buffers plus page wiring for a feed-forward network. Interactive prompts, or `--layers/--activations/--learning-rates/--output-dir`. |
-| `generate_cnn_layout.py` | Generates `cnn_layout.h/.c`: static buffers, Conv2D/MaxPool2D stage wiring, dense pages and `cnn_layout_init/destroy` for the fixed `g_fnn_cnn_shapes` topology (`--output-dir`). |
+| `generate_mlp_layout.py` | Generates `mlp_layout.h/.c`: static buffers plus page wiring for a feed-forward network. Interactive prompts, or `--layers/--activations/--learning-rates/--output-dir`. |
+| `generate_cnn_layout.py` | Generates `cnn_layout.h/.c`: static buffers, Conv2D/MaxPool2D stage wiring, dense pages and `cnn_layout_init/destroy` for the fixed `g_mlp_cnn_shapes` topology (`--output-dir`). |
 | `copy_file_lines.py` | Copy the first *N* lines of a file (`-i/-o/-n`). |
 | `split_file_lines.py` | Split a file into its first *N* lines and the remainder (`-i/-o1/-o2/-n`). |
 
@@ -20,9 +21,9 @@ Examples:
 
 | Example | Description |
 |---|---|
-| [`g_fnn_7segment_led`](#7-segment-led) | 7-segment LED digit recognition: train, infer, and validate. |
-| [`g_fnn_iris`](#iris-flower-classification) | Iris flower classification: train, infer, and validate. |
-| [`g_fnn_cnn_shapes`](#cnn-shape-classification) | Synthetic 8×8 shape classification with Conv2D/MaxPool2D layers: train, infer, and validate. |
+| [`g_mlp_7segment_led`](#7-segment-led) | 7-segment LED digit recognition: train, infer, and validate. |
+| [`g_mlp_iris`](#iris-flower-classification) | Iris flower classification: train, infer, and validate. |
+| [`g_mlp_cnn_shapes`](#cnn-shape-classification) | Synthetic 8×8 shape classification with Conv2D/MaxPool2D layers: train, infer, and validate. |
 
 ## Prerequisites
 
@@ -63,8 +64,8 @@ display patterns. The network has **4 layers** (3 weight layers):
 
 In short: **7 → 20 → 20 → 10**.
 
-Layout lives in `g_fnn_7segment_led/fnn_layout.{h,c}` (generated, see
-`generate_fnn_layout.py` above); datasets and scripts are in the same
+Layout lives in `g_mlp_7segment_led/mlp_layout.{h,c}` (generated, see
+`generate_mlp_layout.py` above); datasets and scripts are in the same
 directory.
 
 Modes are explicit (one of `-t`, `-i`, `-v` is required):
@@ -79,11 +80,11 @@ File options (defaults are filenames resolved in the current directory):
 
 | Option | Default | Purpose |
 |---|---|---|
-| `-w`, `--weights-cfg` | `fnn_weights.cfg` | Input weights. If missing, random weights are created and saved here first. |
-| `-d`, `--dataset-set` | `fnn_dataset.set1` | Input samples. |
-| `-s`, `--outputs-set` | `fnn_output.set1` | Target outputs (train/validate). |
-| `-x`, `--weights-out` | `fnn_weights.out` | Trained weights written after training. |
-| `-o`, `--outputs-out` | `fnn_outputs.out` | Network outputs written per sample. |
+| `-w`, `--weights-cfg` | `mlp_weights.cfg` | Input weights. If missing, random weights are created and saved here first. |
+| `-d`, `--dataset-set` | `mlp_dataset.set1` | Input samples. |
+| `-s`, `--outputs-set` | `mlp_outputs.set1` | Target outputs (train/validate). |
+| `-x`, `--weights-out` | `mlp_weights.out` | Trained weights written after training. |
+| `-o`, `--outputs-out` | `mlp_outputs.out` | Network outputs written per sample. |
 | `-h`, `--help` | — | Usage summary. |
 
 From the repository root:
@@ -91,16 +92,16 @@ From the repository root:
 ```sh
 cd build
 
-./examples/g_fnn_7segment_led/g_fnn_7segment_led -t -x fnn_weights.cfg \
-    -d ../examples/g_fnn_7segment_led/fnn_dataset.set1 \
-    -s ../examples/g_fnn_7segment_led/fnn_output.set1
+./examples/g_mlp_7segment_led/g_mlp_7segment_led -t -x mlp_weights.cfg \
+    -d ../examples/g_mlp_7segment_led/mlp_dataset.set1 \
+    -s ../examples/g_mlp_7segment_led/mlp_outputs.set1
 
-./examples/g_fnn_7segment_led/g_fnn_7segment_led -v \
-    -d ../examples/g_fnn_7segment_led/fnn_dataset.set1 \
-    -s ../examples/g_fnn_7segment_led/fnn_output.set1
+./examples/g_mlp_7segment_led/g_mlp_7segment_led -v \
+    -d ../examples/g_mlp_7segment_led/mlp_dataset.set1 \
+    -s ../examples/g_mlp_7segment_led/mlp_outputs.set1
 ```
 
-Training is required first: `-x fnn_weights.cfg` stores the trained weights
+Training is required first: `-x mlp_weights.cfg` stores the trained weights
 under the name validation reads back through its default `-w`. On a fresh
 build, validating without training would use newly created random weights
 (about 20 % accuracy).
@@ -108,7 +109,7 @@ build, validating without training would use newly created random weights
 **Data formats.** Datasets (`.set`) hold one sample per line,
 comma-separated floats: 7 segment inputs, 10 one-hot target outputs. The
 sets are generated artifacts (git-ignored; create them with the tooling
-below if absent): `fnn_dataset.set1`/`fnn_output.set1` (2500 rows,
+below if absent): `mlp_dataset.set1`/`mlp_outputs.set1` (2500 rows,
 training), `.set2` variants (2791 rows); the combined CSVs hold 5291 rows.
 Weights (`.cfg`) consist of `# Layer k weights` remark lines followed by one
 matrix row per neuron: `fan_in + 1` floats each (bias in the last column);
@@ -117,9 +118,9 @@ the reader skips `#` lines anywhere, so remarks are optional on input.
 **Python tools.** Generate a dataset (interactive prompts, or CLI):
 
 ```sh
-python3 g_fnn_7segment_led/dataset_7segment_led.py \
+python3 g_mlp_7segment_led/dataset_7segment_led.py \
     --size 2500 --error-max 0.1 --seed 42 \
-    --dataset-file fnn_dataset.set --outputs-file fnn_outputs.set
+    --dataset-file mlp_dataset.set --outputs-file mlp_outputs.set
 ```
 
 Split combined CSVs into train/test sets with `split_file_lines.py`
@@ -127,8 +128,8 @@ Split combined CSVs into train/test sets with `split_file_lines.py`
 targets:
 
 ```sh
-python3 g_fnn_7segment_led/convert_7segment_to_digits.py \
-    -i fnn_outputs.csv -o fnn_outputs.set
+python3 g_mlp_7segment_led/convert_7segment_to_digits.py \
+    -i mlp_outputs.csv -o mlp_outputs.set
 ```
 
 Typical pipeline: generate CSVs → split into sets → (optionally) regenerate
@@ -146,7 +147,7 @@ The network has **3 layers** (2 weight layers):
 
 In short: **4 → 16 → 3**.
 
-Layout lives in `g_fnn_iris/fnn_layout.{h,c}`
+Layout lives in `g_mlp_iris/mlp_layout.{h,c}`
 (generated with `--layers 4,16,3 --activations LEAKY_RELU,SOFTMAX`); the
 dataset script embeds the canonical 150-record Iris dataset, so nothing is
 downloaded.
@@ -157,14 +158,14 @@ sets from the same script run:
 
 | File | Content |
 |---|---|
-| `fnn_dataset.set1`, `fnn_output.set1` | 2500 training samples, class-balanced and jittered (±0.02 by default) |
-| `fnn_dataset.set2`, `fnn_output.set2` | The 150 clean canonical samples, used for validation |
+| `mlp_dataset.set1`, `mlp_outputs.set1` | 2500 training samples, class-balanced and jittered (±0.02 by default) |
+| `mlp_dataset.set2`, `mlp_outputs.set2` | The 150 clean canonical samples, used for validation |
 
 Generate them inside the example directory (default filenames; the `.set*`
 files are generated artifacts, git-ignored):
 
 ```sh
-cd g_fnn_iris
+cd g_mlp_iris
 python3 iris_dataset.py --size 2500 --noise-max 0.02 --seed 42
 cd ..
 ```
@@ -176,15 +177,15 @@ starts from that file instead:
 ```sh
 cd build
 
-./examples/g_fnn_iris/g_fnn_iris -t -w fnn_iris_init.cfg \
-    -d ../examples/g_fnn_iris/fnn_dataset.set1 \
-    -s ../examples/g_fnn_iris/fnn_output.set1 \
-    -x fnn_iris_weights.cfg
+./examples/g_mlp_iris/g_mlp_iris -t -w mlp_iris_init.cfg \
+    -d ../examples/g_mlp_iris/mlp_dataset.set1 \
+    -s ../examples/g_mlp_iris/mlp_outputs.set1 \
+    -x mlp_iris_weights.cfg
 
-./examples/g_fnn_iris/g_fnn_iris -v \
-    -w fnn_iris_weights.cfg \
-    -d ../examples/g_fnn_iris/fnn_dataset.set2 \
-    -s ../examples/g_fnn_iris/fnn_output.set2
+./examples/g_mlp_iris/g_mlp_iris -v \
+    -w mlp_iris_weights.cfg \
+    -d ../examples/g_mlp_iris/mlp_dataset.set2 \
+    -s ../examples/g_mlp_iris/mlp_outputs.set2
 ```
 
 Training is required first: on a fresh build, validating without it would use
@@ -218,12 +219,12 @@ dense (fully connected) classifier at the end.
 
 In short: **8×8 image → 4 conv filters → pool → 8 conv filters → pool → 16 neurons → 3 outputs**.
 
-The layout lives in `g_fnn_cnn_shapes/cnn_layout.{h,c}`
+The layout lives in `g_mlp_cnn_shapes/cnn_layout.{h,c}`
 (`cnn_layout_t` bundles the `g_cnn_t`, stage objects, dense pages and
 input/target vector views). Regenerate it from `examples/` with:
 
 ```sh
-python3 generate_cnn_layout.py --output-dir g_fnn_cnn_shapes
+python3 generate_cnn_layout.py --output-dir g_mlp_cnn_shapes
 ```
 
 **Data.** `shapes_dataset.py` renders synthetic 8×8 images analytically (no
@@ -233,7 +234,7 @@ targets are one-hot vectors of 3 values. Generate the default sets inside
 the example directory (`.set*` files are git-ignored):
 
 ```sh
-cd g_fnn_cnn_shapes
+cd g_mlp_cnn_shapes
 python3 shapes_dataset.py --size 2400 --noise-max 0.08 --seed 42
 cd ..
 ```
@@ -246,15 +247,15 @@ and `cnn_dataset.set2`/`cnn_output.set2` (300 validation samples, noise 0.05).
 ```sh
 cd build
 
-./examples/g_fnn_cnn_shapes/g_fnn_cnn_shapes -t -w cnn_weights_init.cfg \
-    -d ../examples/g_fnn_cnn_shapes/cnn_dataset.set1 \
-    -s ../examples/g_fnn_cnn_shapes/cnn_output.set1 \
+./examples/g_mlp_cnn_shapes/g_mlp_cnn_shapes -t -w cnn_weights_init.cfg \
+    -d ../examples/g_mlp_cnn_shapes/cnn_dataset.set1 \
+    -s ../examples/g_mlp_cnn_shapes/cnn_output.set1 \
     -x cnn_weights_trained.cfg
 
-./examples/g_fnn_cnn_shapes/g_fnn_cnn_shapes -v \
+./examples/g_mlp_cnn_shapes/g_mlp_cnn_shapes -v \
     -w cnn_weights_trained.cfg \
-    -d ../examples/g_fnn_cnn_shapes/cnn_dataset.set2 \
-    -s ../examples/g_fnn_cnn_shapes/cnn_output.set2
+    -d ../examples/g_mlp_cnn_shapes/cnn_dataset.set2 \
+    -s ../examples/g_mlp_cnn_shapes/cnn_output.set2
 ```
 
 Training initializes random weights when the `-w` file is missing, trains
