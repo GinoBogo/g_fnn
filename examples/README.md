@@ -249,13 +249,13 @@ cd build
 
 ./examples/g_mlp_cnn_shapes/g_mlp_cnn_shapes -t -w cnn_weights_init.cfg \
     -d ../examples/g_mlp_cnn_shapes/cnn_dataset.set1 \
-    -s ../examples/g_mlp_cnn_shapes/cnn_output.set1 \
+    -s ../examples/g_mlp_cnn_shapes/cnn_outputs.set1 \
     -x cnn_weights_trained.cfg
 
 ./examples/g_mlp_cnn_shapes/g_mlp_cnn_shapes -v \
     -w cnn_weights_trained.cfg \
     -d ../examples/g_mlp_cnn_shapes/cnn_dataset.set2 \
-    -s ../examples/g_mlp_cnn_shapes/cnn_output.set2
+    -s ../examples/g_mlp_cnn_shapes/cnn_outputs.set2
 ```
 
 Training initializes random weights when the `-w` file is missing, trains
