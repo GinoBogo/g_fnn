@@ -16,7 +16,7 @@ Use `g_cnn` when you want a full CNN flow:
 It saves you from manually calling every stage in the right order.
 
 ## How it works (simple flow)
-1. **Bind** the CNN runner (`g_cnn_bind`).
+1. **Bind** the CNN runner (`g_cnn_vtable`).
 2. Create and prepare each conv/pool stage object.
 3. Prepare dense-network pages (`g_pages_t`) so the first dense input aliases the last stage output.
 4. **Create** the CNN runner with stages + pages (`Create`).
@@ -42,7 +42,7 @@ It saves you from manually calling every stage in the right order.
 #include "g_cnn.h"
 
 g_cnn_t cnn;
-g_cnn_bind(&cnn);
+g_cnn_vtable(&cnn);
 
 /* stages were already created, and pages are prepared */
 if (cnn.Create(&cnn, stages, stages_len, &pages)) {
@@ -58,7 +58,7 @@ if (cnn.Create(&cnn, stages, stages_len, &pages)) {
 ```
 
 ## Common mistakes / tips
-- Call `g_cnn_bind()` before `Create()`.
+- Call `g_cnn_vtable()` before `Create()`.
 - Stage objects must already be created/safe before `g_cnn.Create()`.
 - Buffer wiring rules are strict (stage outputs/gradients and dense input must match as expected).
 - Training steps must run in order.

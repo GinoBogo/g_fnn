@@ -401,7 +401,7 @@ int main(int argc, char *argv[]) {
 
     g_mlp_t network;
 
-    g_mlp_bind(&network);
+    g_mlp_vtable(&network);
 
     if (network.Create(&network, &pages)) {
         // load weights from file

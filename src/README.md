@@ -15,6 +15,23 @@ fixed bookkeeping arrays created once during `Create()`. This makes memory use p
 bounded, which is a hard requirement for embedded and satellite systems with
 tight resource budgets.
 
+**Object-oriented C API.** Each module (neuron, layer, MLP, conv, pool, CNN)
+defines a struct holding its configuration, buffers, and a table of function
+pointers for its operations (`Create`, `Destroy`, `Step_Forward`, etc.). The
+`*_vtable()` function populates this vtable once per object instance. This gives
+polymorphism — a `g_mlp_t` calls `layer->Step_Forward()` without knowing the
+layer's activation — while staying in plain C with no compiler extensions,
+virtual tables, or hidden allocations. Objects are self-contained, trivially
+copyable, and have no constructor/destructor overhead beyond the explicit
+`Create`/`Destroy` calls you control.
+
+**On-the-fly weight replacement.** All weights of a network can be replaced
+in place with `g_mlp_set_weights` or `g_cnn_set_weights`, or one layer at a
+time with `g_layer_set_weights` / `g_mlp_set_layer_weights`. Updates require
+a sample boundary and an exact, finite weight layout; failed updates change
+nothing. This lets a ground station push new weights without reallocating or
+re-aliasing buffers.
+
 **On-device learning.** The library provides a built-in backpropagation
 algorithm, so a model can keep learning after it is already deployed. This
 matters for unmanned or remote systems such as satellites, which may need to
@@ -235,7 +252,7 @@ Simple, beginner-friendly docs for each module:
 
 ## Basic usage flow
 
-1. **Bind** — call the module's `*_bind()` function once to bind its function
+1. **Bind** — call the module's `*_vtable()` function once to bind its function
    pointers.
 2. **Set up** — fill in the struct configuration and point its buffers at
    your own float arrays.

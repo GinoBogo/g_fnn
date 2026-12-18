@@ -579,10 +579,10 @@ static void Step_Backward(struct g_cnn_t *self) {
  *
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
  */
-void g_cnn_bind(g_cnn_t *self) {
+void g_cnn_vtable(g_cnn_t *self) {
     if (self != NULL) {
         _unsafe_reset(self);
-        g_mlp_bind(&self->dense);
+        g_mlp_vtable(&self->dense);
 
         self->Create              = Create;
         self->Destroy             = Destroy;

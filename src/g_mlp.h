@@ -18,7 +18,7 @@
 
 /*
  * Contract:
- * - Call g_mlp_bind() exactly once per object (or again after Destroy),
+ * - Call g_mlp_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live network is unsupported.
  * - Training steps must run in order per sample:
  *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
@@ -85,7 +85,7 @@ typedef struct g_mlp_t {
 
 typedef struct g_mlps_t {
     g_mlp_t *ptr;
-    int          len;
+    int      len;
 } g_mlps_t;
 
 // -----------------------------------------------------------------------------
@@ -100,7 +100,7 @@ typedef struct g_mlps_t {
  *
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
-extern void g_mlp_bind(g_mlp_t *self);
+extern void g_mlp_vtable(g_mlp_t *self);
 
 /**
  * @brief Validate a page array before network creation.

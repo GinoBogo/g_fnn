@@ -14,7 +14,7 @@ Most people will not use it directly. Usually `g_layer` creates and manages neur
 `g_neuron` is useful if you want to understand or control the smallest step.
 
 ## How it works (simple flow)
-1. **Bind** the neuron object (`g_neuron_bind`).
+1. **Bind** the neuron object (`g_neuron_vtable`).
 2. **Create** it with a page and neuron index (`Create`).
 3. Run forward steps:
    - `Step_Forward_Z` calculates `z = W*x + b`
@@ -59,7 +59,7 @@ page.af_type   = RELU; /* Create() resolves af_call */
 
 /* Neuron usage. */
 g_neuron_t neuron;
-g_neuron_bind(&neuron);
+g_neuron_vtable(&neuron);
 
 if (neuron.Create(&neuron, &page, 0)) {
     neuron.Step_Forward_Z(&neuron);
@@ -70,7 +70,7 @@ if (neuron.Create(&neuron, &page, 0)) {
 ```
 
 ## Common mistakes / tips
-- Call `g_neuron_bind()` before `Create()`.
+- Call `g_neuron_vtable()` before `Create()`.
 - The page buffers are owned by you (the caller), not by the neuron.
 - `Destroy()` resets the object; it does **not** `free()` your buffers.
 - If you are building a normal network, prefer using `g_layer` / `g_mlp` instead of calling neurons manually.

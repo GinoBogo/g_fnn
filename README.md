@@ -246,8 +246,8 @@ Simple, beginner-friendly docs for each module:
 
 ## Basic usage flow
 
-1. **Bind** — call the module's `*_bind()` function once to bind its function
-   pointers (for example, `g_mlp_bind()`).
+1. **Bind** — call the module's `*_vtable()` function once to bind its function
+   pointers (for example, `g_mlp_vtable()`).
 2. **Set up** — fill in the struct configuration and point its buffers at
    your own float arrays.
 3. **Create** — call `Create()` to validate the layout and prepare internal

@@ -334,10 +334,10 @@ def generate_source(stages, dense, date):
 
     # Link all objects first so cleanup is always safe on partial failure.
     for n in range(len([s for s in stages if s["kind"] == "conv"])):
-        lines.append(f"    g_conv_bind(&layout->conv[{n}]);")
+        lines.append(f"    g_conv_vtable(&layout->conv[{n}]);")
     for stage in stages:
         if stage["kind"] == "pool":
-            lines.append(f"    g_pool_bind(&{stage['name']});")
+            lines.append(f"    g_pool_vtable(&{stage['name']});")
     lines.append("")
 
     prev_y = "INPUT_X"
@@ -500,7 +500,7 @@ def generate_source(stages, dense, date):
     lines.extend(
         [
             "",
-            "    g_cnn_bind(&layout->cnn);",
+            "    g_cnn_vtable(&layout->cnn);",
             "    if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {",
             "        cnn_layout_destroy(layout);",
             "        return false;",

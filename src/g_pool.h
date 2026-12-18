@@ -16,7 +16,7 @@
 
 /*
  * Contract:
- * - Call g_pool_bind() exactly once per object (or again after Destroy),
+ * - Call g_pool_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Configure the layer fields and buffers, then call
  *   Create().
  * - Buffers are caller-owned: they must outlive the layer and must not be
@@ -83,7 +83,7 @@ typedef struct g_pool_t {
  *
  * @param[in,out] self  Pooling object to link. NULL is tolerated (no-op).
  */
-extern void g_pool_bind(g_pool_t *self);
+extern void g_pool_vtable(g_pool_t *self);
 
 /**
  * @brief Validate a pooling layer's configuration and buffer views.

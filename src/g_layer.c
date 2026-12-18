@@ -23,7 +23,7 @@
 /**
  * @brief Clear a layer's data fields, safety flag and step-order flags.
  *
- * Function pointers are left untouched. Internal helper of g_layer_bind() and
+ * Function pointers are left untouched. Internal helper of g_layer_vtable() and
  * Destroy.
  *
  * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
@@ -152,7 +152,7 @@ static bool _all_finite(const float *src, int count) {
  * each neuron and shallow-copies the page pointer. On failure the layer is
  * destroyed and left unsafe.
  *
- * @param[in,out] self  Bound layer object (see g_layer_bind).
+ * @param[in,out] self  Bound layer object (see g_layer_vtable).
  * @param[in]     page  Page to bind to; @c page->l_id must equal @p l_id.
  * @param[in]     l_id  Layer index.
  * @return true on success; false if @p self is NULL or validation or allocation
@@ -191,7 +191,7 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
         if (rvalue) {
             // Link every neuron first, so Destroy is safe on any failure below
             for (int j = 0; j < P; ++j) {
-                g_neuron_bind(&self->neurons.ptr[j]);
+                g_neuron_vtable(&self->neurons.ptr[j]);
             }
         }
 
@@ -596,7 +596,7 @@ static void Step_Backward(struct g_layer_t *self) {
  *
  * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
  */
-void g_layer_bind(g_layer_t *self) {
+void g_layer_vtable(g_layer_t *self) {
     if (self != NULL) {
         // variables & intrinsic
         _unsafe_reset(self);

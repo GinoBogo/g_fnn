@@ -17,7 +17,7 @@
 /**
  * @brief Clear a pooling layer's data fields, flags and safety state.
  *
- * Function pointers are left untouched. Internal helper of g_pool_bind() and
+ * Function pointers are left untouched. Internal helper of g_pool_vtable() and
  * Destroy.
  *
  * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
@@ -280,7 +280,7 @@ static void Step_Backward(struct g_pool_t *self) {
  *
  * @param[in,out] self  Pooling object to link. NULL is tolerated (no-op).
  */
-void g_pool_bind(g_pool_t *self) {
+void g_pool_vtable(g_pool_t *self) {
     if (self != NULL) {
         _unsafe_reset(self);
 

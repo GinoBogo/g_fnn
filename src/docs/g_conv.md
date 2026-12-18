@@ -14,7 +14,7 @@ Use `g_conv` when you want to detect local patterns in 2D data, such as:
 This layer is usually part of a CNN pipeline.
 
 ## How it works (simple flow)
-1. **Bind** the conv object (`g_conv_bind`).
+1. **Bind** the conv object (`g_conv_vtable`).
 2. Fill in settings (sizes, stride, padding, activation, learning rate).
 3. Point the buffers to memory you own (`x`, `z`, `y`, `dy_dz`, `de_dy`, `de_dx`, weights, bias, etc.).
 4. **Create** the layer (`Create`) to validate everything.
@@ -106,7 +106,7 @@ index = (1 * 3 + 2) * 3 + 1; /* = 16 */
 #include "g_conv.h"
 
 g_conv_t conv;
-g_conv_bind(&conv);
+g_conv_vtable(&conv);
 
 /* fill sizes, buffers, activation, lr, etc. */
 conv.in_c = 1; conv.in_h = 5; conv.in_w = 5;
@@ -133,7 +133,7 @@ if (conv.Create(&conv)) {
 ```
 
 ## Common mistakes / tips
-- Call `g_conv_bind()` before `Create()`.
+- Call `g_conv_vtable()` before `Create()`.
 - Buffers are caller-owned; sizes must match exactly.
 - Tensor data layout is CHW (channel, height, width).
 - `w` and `b` sizes must match the formula (`w = out_c*in_c*kh*kw`, `b = out_c`).

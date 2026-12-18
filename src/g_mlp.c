@@ -25,7 +25,7 @@
 /**
  * @brief Clear a network's data fields and safety flag.
  *
- * Function pointers are left untouched. Internal helper of g_mlp_bind() and
+ * Function pointers are left untouched. Internal helper of g_mlp_vtable() and
  * Destroy.
  *
  * @param[in,out] self  Network to reset; must be non-NULL (asserted).
@@ -137,7 +137,7 @@ static bool _all_finite(const float *src, int count) {
  * throughout. The pages pointer is shallow-copied. On failure the network is
  * destroyed and left unsafe.
  *
- * @param[in,out] self  Bound network object (see g_mlp_bind).
+ * @param[in,out] self  Bound network object (see g_mlp_vtable).
  * @param[in]     pages  Page array (at least 2 pages, chained).
  * @return true on success; false if @p self is NULL or validation or allocation
  *         fails.
@@ -164,7 +164,7 @@ static bool Create(struct g_mlp_t *self, g_pages_t *pages) {
         if (rvalue) {
             // Link every layer first, so Destroy is safe on any failure below
             for (int k = 0; k < L; ++k) {
-                g_layer_bind(&self->layers.ptr[k]);
+                g_layer_vtable(&self->layers.ptr[k]);
             }
         }
 
@@ -411,7 +411,7 @@ static void Step_Backward(struct g_mlp_t *self) {
  *
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
-void g_mlp_bind(g_mlp_t *self) {
+void g_mlp_vtable(g_mlp_t *self) {
     if (self != NULL) {
         // variables & intrinsic
         _unsafe_reset(self);

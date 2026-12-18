@@ -16,7 +16,7 @@ Use `g_layer` when you want one neural-network layer.
 You can use it directly, but most of the time `g_mlp` manages layers for you.
 
 ## How it works (simple flow)
-1. **Bind** the layer (`g_layer_bind`).
+1. **Bind** the layer (`g_layer_vtable`).
 2. Prepare a `g_page_t` with valid buffers and settings (inputs, weights, outputs, etc.).
 3. **Create** the layer with that page (`Create`).
 4. Initialize weights (`Init_Weights`).
@@ -90,8 +90,8 @@ p1.af_type   = SIGMOID;
 
 g_layer_t hidden;
 g_layer_t output;
-g_layer_bind(&hidden);
-g_layer_bind(&output);
+g_layer_vtable(&hidden);
+g_layer_vtable(&output);
 
 if (hidden.Create(&hidden, &p0, 0) && output.Create(&output, &p1, 1)) {
     hidden.Init_Weights(&hidden, 0.0f);
@@ -115,7 +115,7 @@ if (hidden.Create(&hidden, &p0, 0) && output.Create(&output, &p1, 1)) {
 ```
 
 ## Common mistakes / tips
-- Call `g_layer_bind()` before `Create()`.
+- Call `g_layer_vtable()` before `Create()`.
 - Keep the page buffers valid while the layer is in use.
 - Run training steps in the correct order. Out-of-order calls are ignored.
 - `g_layer_set_weights()` only works at a safe point (sample boundary), and it checks the input values.

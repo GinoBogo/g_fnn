@@ -177,16 +177,16 @@ static int grad_check(const char              *label,
                       const int               *af_lens,
                       const float             *inputs,
                       const float             *target) {
-    Fixture     f;
+    Fixture f;
     g_mlp_t net;
-    int         mismatches = 0;
+    int     mismatches = 0;
 
     if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
         printf("FAIL grad_check(%s): fixture build\n", label);
         return 1;
     }
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
 
     if (!net.Create(&net, &f.wrap)) {
         printf("FAIL grad_check(%s): network Create\n", label);
@@ -359,13 +359,13 @@ static void test_seeded_init_reproducibility(void) {
     const int               dims[] = {3, 4, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 fa, fb;
-    g_mlp_t             na, nb;
+    g_mlp_t                 na, nb;
 
     CHECK(fixture_build(&fa, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture A");
     CHECK(fixture_build(&fb, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture B");
 
-    g_mlp_bind(&na);
-    g_mlp_bind(&nb);
+    g_mlp_vtable(&na);
+    g_mlp_vtable(&nb);
     CHECK(na.Create(&na, &fa.wrap) == true, "seeded: create A");
     CHECK(nb.Create(&nb, &fb.wrap) == true, "seeded: create B");
 
@@ -413,7 +413,7 @@ static void test_partial_layer_create(void) {
     storage_alloc(&s, 2, 2, 0); // LEAKY_RELU with NULL af_args: neuron Create must fail
     page_fill(&page, &s, 0, 2, 2, LEAKY_RELU, 0, 0.01f);
 
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "partial layer: invalid af_args rejected");
     CHECK(page.af_call == NULL, "partial layer: af_call not left stale after failure");
 
@@ -434,14 +434,14 @@ static void test_partial_network_create(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, LEAKY_RELU};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "partial net: fixture");
 
     f.pages[1].af_args.ptr = NULL; // break layer 1 only
     f.pages[1].af_args.len = 0;
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap) == false, "partial net: invalid 2nd layer rejected");
 
     f.pages[1].af_args.ptr = f.st[1].af;
@@ -460,7 +460,7 @@ static void test_softmax_args_validation(void) {
     // len 1 < 2
     storage_alloc(&s, 2, 3, 1);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 1, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "softmax: short af_args rejected");
     CHECK(page.af_call == NULL, "softmax: af_call not set on failure");
     storage_free(&s);
@@ -468,7 +468,7 @@ static void test_softmax_args_validation(void) {
     // NULL
     storage_alloc(&s, 2, 3, 0);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 0, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "softmax: NULL af_args rejected");
     storage_free(&s);
 
@@ -476,14 +476,14 @@ static void test_softmax_args_validation(void) {
     storage_alloc(&s, 2, 3, 2);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 2, 0.01f);
     page.af_args.ptr = s.z;
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "softmax: af_args aliasing z rejected");
     storage_free(&s);
 
     // valid
     storage_alloc(&s, 2, 3, 2);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 2, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == true, "softmax: len-2 af_args accepted");
     layer.Destroy(&layer);
     storage_free(&s);
@@ -497,14 +497,14 @@ static void test_page_validation(void) {
     // UNKNOWN activation
     storage_alloc(&s, 2, 2, 1);
     page_fill(&page, &s, 0, 2, 2, UNKNOWN, 1, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "validation: UNKNOWN af_type rejected");
     storage_free(&s);
 
     // negative lr
     storage_alloc(&s, 2, 2, 1);
     page_fill(&page, &s, 0, 2, 2, TANH, 1, -0.1f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "validation: negative lr rejected");
     storage_free(&s);
 
@@ -512,7 +512,7 @@ static void test_page_validation(void) {
     storage_alloc(&s, 2, 0, 1);
     memset(&page, 0, sizeof(page));
     page_fill(&page, &s, 0, 2, 0, TANH, 1, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "validation: zero-row page rejected");
     storage_free(&s);
 }
@@ -526,7 +526,7 @@ static void test_neuron_standalone_check(void) {
     page_fill(&page, &s, 0, 1, 2, TANH, 1, 0.01f);
     page.y.len = 1; // y shorter than z: neuron 1 must be rejected
 
-    g_neuron_bind(&neuron);
+    g_neuron_vtable(&neuron);
     CHECK(neuron.Create(&neuron, &page, 1) == false, "neuron: short y rejected");
     CHECK(neuron.Create(&neuron, &page, 0) == true, "neuron: valid index accepted");
     neuron.Destroy(&neuron);
@@ -537,11 +537,11 @@ static void test_matrix_corruption_guard(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "corrupt: fixture");
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap) == true, "corrupt: create");
 
     f.pages[0].w.row = 0;   // simulate post-Create mutation
@@ -560,28 +560,28 @@ static void test_af_args_length_validation(void) {
     // LEAKY_RELU: len must be >= 1
     storage_alloc(&s, 2, 2, 0);
     page_fill(&page, &s, 0, 2, 2, LEAKY_RELU, 0, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "af_args: LEAKY_RELU len=0 rejected");
     storage_free(&s);
 
     // ELU: len must be >= 1
     storage_alloc(&s, 2, 2, 0);
     page_fill(&page, &s, 0, 2, 2, ELU, 0, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "af_args: ELU len=0 rejected");
     storage_free(&s);
 
     // PRELU: len must equal y.len
     storage_alloc(&s, 2, 3, 2); // y.len=3 but af_len=2
     page_fill(&page, &s, 0, 2, 3, PRELU, 2, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0) == false, "af_args: PRELU len!=y.len rejected");
     storage_free(&s);
 
     // PRELU: correct len works
     storage_alloc(&s, 2, 3, 3);
     page_fill(&page, &s, 0, 2, 3, PRELU, 3, 0.01f);
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0), "af_args: PRELU correct len accepted");
     layer.Destroy(&layer);
     storage_free(&s);
@@ -613,7 +613,7 @@ static void test_softplus_extremes(void) {
     storage_alloc(&s, 1, 1, 1);
     page_fill(&page, &s, 0, 1, 1, SOFTPLUS, 1, 0.01f);
 
-    g_neuron_bind(&neuron);
+    g_neuron_vtable(&neuron);
     CHECK(neuron.Create(&neuron, &page, 0) == true, "softplus: create");
 
     page.z.ptr[0] = 1000.0f;
@@ -643,7 +643,7 @@ static void test_gelu_hard_swish(void) {
     storage_alloc(&s, 1, 1, 1);
     page_fill(&page, &s, 0, 1, 1, GELU, 1, 0.01f);
 
-    g_neuron_bind(&neuron);
+    g_neuron_vtable(&neuron);
     CHECK(neuron.Create(&neuron, &page, 0) == true, "gelu: create");
 
     page.z.ptr[0] = 0.0f;
@@ -677,7 +677,7 @@ static void test_gelu_hard_swish(void) {
     storage_alloc(&s, 1, 1, 1);
     page_fill(&page, &s, 0, 1, 1, HARD_SWISH, 1, 0.01f);
 
-    g_neuron_bind(&neuron);
+    g_neuron_vtable(&neuron);
     CHECK(neuron.Create(&neuron, &page, 0) == true, "hard_swish: create");
 
     const float hz[] = {0.0f, 1.0f, -2.0f, 3.0f, -3.0f, 4.0f, -4.0f};
@@ -713,7 +713,7 @@ static void test_init_rows_differ(void) {
         storage_alloc(&s, 3, 4, 1);
         page_fill(&page, &s, 0, 3, 4, acts[a], 1, 0.01f);
 
-        g_layer_bind(&layer);
+        g_layer_vtable(&layer);
         CHECK(layer.Create(&layer, &page, 0) == true, "init: layer create");
 
         g_random_seed(7u);
@@ -763,7 +763,7 @@ static void test_activation_extremes(void) {
             s.af[0] = (cases[c].af == ELU) ? 1.0f : 0.1f;
         }
 
-        g_neuron_bind(&neuron);
+        g_neuron_vtable(&neuron);
         CHECK(neuron.Create(&neuron, &page, 0), "extremes: create");
 
         char label[64];
@@ -801,12 +801,12 @@ static void test_step_order(void) {
     const float             inputs[] = {0.5f, -0.25f};
     const float             target[] = {0.8f, 0.1f};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
     float                   before[64];
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "order: fixture");
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap) == true, "order: create");
     net.Init_Weights_Seeded(&net, 0.0f, 11u);
     memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
@@ -842,12 +842,12 @@ static void test_recreate_network(void) {
     const int               dimsB[] = {2, 4, 3};
     const g_act_func_type_t actsB[] = {RELU, TANH};
     Fixture                 fa, fb;
-    g_mlp_t             net;
+    g_mlp_t                 net;
 
     CHECK(fixture_build(&fa, dimsA, 2, actsA, NULL, 0.01f) == 1, "recreate: fixture A");
     CHECK(fixture_build(&fb, dimsB, 2, actsB, NULL, 0.01f) == 1, "recreate: fixture B");
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &fa.wrap) == true, "recreate: first Create");
     CHECK(net.Create(&net, &fb.wrap) == true, "recreate: second Create without Destroy");
 
@@ -863,10 +863,10 @@ static void test_multiple_forward_no_backward(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "multi_fwd: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "multi_fwd: create");
     net.Init_Weights_Seeded(&net, 0.0f, 3u);
 
@@ -892,11 +892,11 @@ static void test_skip_step_adjust(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
     const float             target[] = {0.5f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "skip_adj: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "skip_adj: create");
     net.Init_Weights_Seeded(&net, 0.0f, 8u);
 
@@ -944,10 +944,10 @@ static void test_skip_step_adjust(void) {
 // -----------------------------------------------------------------------------
 
 static void test_cross_entropy_seed(void) {
-    Fixture     f;
-    g_mlp_t net;
-    const int   dims[] = {2, 3, 2};
-    const int   L      = 2;
+    Fixture   f;
+    g_mlp_t   net;
+    const int dims[] = {2, 3, 2};
+    const int L      = 2;
 
     const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
@@ -957,7 +957,7 @@ static void test_cross_entropy_seed(void) {
         return;
     }
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
@@ -1001,11 +1001,11 @@ static void test_cross_entropy_mismatch(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID}; // not SOFTMAX
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
     const float             target[] = {0.8f, 0.1f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "ce_mismatch: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "ce_mismatch: create");
     net.Init_Weights_Seeded(&net, 0.0f, 4u);
     net.loss_type = LOSS_CROSS_ENTROPY;
@@ -1028,10 +1028,10 @@ static void test_target_out_of_range(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "target_range: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "target_range: create");
     net.Init_Weights_Seeded(&net, 0.0f, 6u);
 
@@ -1121,7 +1121,7 @@ static void test_prelu_beta_learning(void) {
     const g_act_func_type_t acts[]    = {PRELU, SIGMOID};
     const int               af_lens[] = {2, 1};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
     const float             target[] = {0.2f};
 
     CHECK(fixture_build(&f, dims, 2, acts, af_lens, 0.01f) == 1, "prelu: fixture");
@@ -1140,7 +1140,7 @@ static void test_prelu_beta_learning(void) {
     f.pages[0].x.ptr[0] = 1.0f;
     f.pages[0].x.ptr[1] = -1.0f;
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap) == true, "prelu: create");
 
     f_vector_t tgt;
@@ -1200,11 +1200,11 @@ static void test_chained_softmax(void) {
     const float             in[]      = {0.5f, -0.3f};
     const float             tg[]      = {0.8f, 0.1f};
 
-    Fixture     f;
+    Fixture f;
     g_mlp_t net;
 
     CHECK(fixture_build(&f, dims, 3, acts, af_lens, 0.01f), "chained_sm: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "chained_sm: create");
     net.Init_Weights_Seeded(&net, 0.0f, 9u);
 
@@ -1229,10 +1229,10 @@ static void test_chained_softmax(void) {
 // -----------------------------------------------------------------------------
 
 static void test_momentum_update(void) {
-    Fixture     f;
-    g_mlp_t net;
-    const int   dims[] = {2, 3, 2};
-    const int   L      = 2;
+    Fixture   f;
+    g_mlp_t   net;
+    const int dims[] = {2, 3, 2};
+    const int L      = 2;
 
     const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
@@ -1248,7 +1248,7 @@ static void test_momentum_update(void) {
         f.pages[k].lr_base  = 0.01f;
     }
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
@@ -1308,10 +1308,10 @@ static void test_momentum_update(void) {
 }
 
 static void test_lr_decay(void) {
-    Fixture     f;
-    g_mlp_t net;
-    const int   dims[] = {2, 3, 2};
-    const int   L      = 2;
+    Fixture   f;
+    g_mlp_t   net;
+    const int dims[] = {2, 3, 2};
+    const int L      = 2;
 
     const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
@@ -1325,7 +1325,7 @@ static void test_lr_decay(void) {
         f.pages[k].lr_base = 0.01f;
     }
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     net.lr_decay = 0.5f;
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
@@ -1364,12 +1364,12 @@ static void test_extreme_learning_rates(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
     const float             target[] = {0.5f};
 
     // Large learning rate: must not crash, weights change
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 1.0f), "extreme_lr: fixture large");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "extreme_lr: create large");
     net.Init_Weights_Seeded(&net, 0.0f, 2u);
 
@@ -1402,10 +1402,10 @@ static void test_extreme_learning_rates(void) {
 // -----------------------------------------------------------------------------
 
 static void test_hot_weight_update(void) {
-    Fixture     f;
-    g_mlp_t net;
-    const int   dims[] = {2, 3, 2};
-    const int   L      = 2;
+    Fixture   f;
+    g_mlp_t   net;
+    const int dims[] = {2, 3, 2};
+    const int L      = 2;
 
     const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
     int                     af_lens[] = {1, 2};
@@ -1421,7 +1421,7 @@ static void test_hot_weight_update(void) {
 
     CHECK(n0 == 9 && n1 == 8 && total == 17, "hot: expected fixture sizes");
 
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "hot: network Create");
 
     float src[17];
@@ -1509,7 +1509,7 @@ static void test_layer_get_set_weights(void) {
     storage_alloc(&s, fan_in, fan_out, 1);
     page_fill(&page, &s, 0, fan_in, fan_out, TANH, 1, 0.01f);
 
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0), "layer hot: create");
 
     const int count = fan_out * (fan_in + 1);
@@ -1567,7 +1567,7 @@ static void test_velocity_mismatch(void) {
     storage_alloc(&s, fan_in, fan_out, 1);
     page_fill(&page, &s, 0, fan_in, fan_out, TANH, 1, 0.01f);
 
-    g_layer_bind(&layer);
+    g_layer_vtable(&layer);
     CHECK(layer.Create(&layer, &page, 0), "vel_mismatch: create");
 
     // Corrupt velocity: smaller than expected
@@ -1604,11 +1604,11 @@ static void test_nan_inf_propagation(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, LINEAR}; // Linear output so Inf propagates
     Fixture                 f;
-    g_mlp_t             net;
+    g_mlp_t                 net;
     const float             target[] = {0.5f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "nan_inf: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "nan_inf: create");
     net.Init_Weights_Seeded(&net, 0.0f, 5u);
 
@@ -1647,11 +1647,11 @@ static void test_minimal_network(void) {
     const float             in[]   = {0.5f, -0.5f};
     const float             tg[]   = {0.8f};
 
-    Fixture     f;
+    Fixture f;
     g_mlp_t net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "minimal: fixture");
-    g_mlp_bind(&net);
+    g_mlp_vtable(&net);
     CHECK(net.Create(&net, &f.wrap), "minimal: create");
     net.Init_Weights_Seeded(&net, 0.0f, 7u);
 

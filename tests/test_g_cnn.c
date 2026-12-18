@@ -104,7 +104,7 @@ static void conv_fixture_setup(ConvFixture      *f,
     f->af    = alloc_f(1);
     f->af[0] = 0.01f;
 
-    g_conv_bind(&f->conv);
+    g_conv_vtable(&f->conv);
     f->conv.l_id  = 0;
     f->conv.in_c  = in_c;
     f->conv.in_h  = in_h;
@@ -178,7 +178,7 @@ static void pool_fixture_setup(PoolFixture *f, int in_c, int in_h, int in_w, int
     f->dedx   = with_de_dx ? alloc_f(n_in) : NULL;
     f->argmax = calloc((size_t)(n_out > 0 ? n_out : 1), sizeof(int));
 
-    g_pool_bind(&f->pool);
+    g_pool_vtable(&f->pool);
     f->pool.l_id = 0;
     f->pool.in_c = in_c;
     f->pool.in_h = in_h;
@@ -824,7 +824,7 @@ static bool hybrid_fixture_create(HybridFixture *f) {
     f->p1_dedy     = alloc_f(2);
     f->p1_af       = alloc_f(1);
 
-    g_conv_bind(&f->conv);
+    g_conv_vtable(&f->conv);
     f->conv.l_id        = 0;
     f->conv.in_c        = 1;
     f->conv.in_h        = 4;
@@ -852,7 +852,7 @@ static bool hybrid_fixture_create(HybridFixture *f) {
 
     bool ok = f->conv.Create(&f->conv);
 
-    g_pool_bind(&f->pool);
+    g_pool_vtable(&f->pool);
     f->pool.l_id   = 1;
     f->pool.in_c   = 2;
     f->pool.in_h   = 4;
@@ -919,7 +919,7 @@ static bool hybrid_fixture_create(HybridFixture *f) {
     f->stages[1].kind   = G_CNN_POOL;
     f->stages[1].u.pool = &f->pool;
 
-    g_cnn_bind(&f->cnn);
+    g_cnn_vtable(&f->cnn);
     ok = f->cnn.Create(&f->cnn, f->stages, 2, &f->pages_wrap) && ok;
 
     return ok;
@@ -1110,7 +1110,7 @@ static void test_hybrid_model(void) {
 
     {
         g_cnn_t badcnn;
-        g_cnn_bind(&badcnn);
+        g_cnn_vtable(&badcnn);
 
         float *saved     = f.pool.de_dx.ptr;
         f.pool.de_dx.ptr = NULL;

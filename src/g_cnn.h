@@ -14,13 +14,13 @@
 #include <stdbool.h> // bool
 #include <stdint.h>  // uint32_t
 
-#include "g_conv.h"    // g_conv_t
-#include "g_mlp.h" // g_mlp_t
-#include "g_pool.h"    // g_pool_t
+#include "g_conv.h" // g_conv_t
+#include "g_mlp.h"  // g_mlp_t
+#include "g_pool.h" // g_pool_t
 
 /*
  * Contract:
- * - Call g_cnn_bind() exactly once before Create/Destroy (or again after
+ * - Call g_cnn_vtable() exactly once before Create/Destroy (or again after
  *   Destroy). Stage objects are caller-owned and must already be created
  *   (safe) before g_cnn.Create.
  * - The dense head is an ordinary g_mlp_t over @p pages (at least two
@@ -62,7 +62,7 @@ typedef struct g_cnn_t {
     g_cnn_stage_t *stages;
     int            stages_len;
     g_pages_t     *pages;
-    g_mlp_t    dense;
+    g_mlp_t        dense;
 
     // functions
     /**
@@ -117,7 +117,7 @@ typedef struct g_cnn_t {
  *
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
  */
-extern void g_cnn_bind(g_cnn_t *self);
+extern void g_cnn_vtable(g_cnn_t *self);
 
 /**
  * @brief Copy all CNN weights into @p dst.

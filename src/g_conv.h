@@ -16,7 +16,7 @@
 
 /*
  * Contract:
- * - Call g_conv_bind() exactly once per object (or again after Destroy),
+ * - Call g_conv_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Configure the layer fields and buffers, then call
  *   Create().
  * - Buffers are caller-owned: they must outlive the layer and must not be
@@ -110,7 +110,7 @@ typedef struct g_conv_t {
  *
  * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
  */
-extern void g_conv_bind(g_conv_t *self);
+extern void g_conv_vtable(g_conv_t *self);
 
 /**
  * @brief Validate a convolution layer's configuration and buffer views.

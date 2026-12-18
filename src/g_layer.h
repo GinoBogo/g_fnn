@@ -17,7 +17,7 @@
 
 /*
  * Contract:
- * - Call g_layer_bind() exactly once per object (or again after Destroy),
+ * - Call g_layer_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live layer is unsupported.
  * - Page buffers are caller-owned: they must outlive the layer/network and
  *   must not be resized or re-aliased after Create (contents of x/y may
@@ -96,7 +96,7 @@ typedef struct g_layers_t {
  *
  * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
  */
-extern void g_layer_bind(g_layer_t *self);
+extern void g_layer_vtable(g_layer_t *self);
 
 /**
  * @brief Validate a page against every layer invariant.

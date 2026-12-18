@@ -12,7 +12,7 @@ Use `g_mlp` when you want a normal dense (fully connected) neural network.
 This is the main module for classic FNN/MLP-style models in this library.
 
 ## How it works (simple flow)
-1. **Bind** the network (`g_mlp_bind`).
+1. **Bind** the network (`g_mlp_vtable`).
 2. Prepare an array of pages (`g_pages_t`), one page per layer.
    - Pages must be chained correctly (layer output buffer is next layer input buffer).
 3. **Create** the network (`Create`).
@@ -42,7 +42,7 @@ This is the main module for classic FNN/MLP-style models in this library.
 #include "g_mlp.h"
 
 g_mlp_t net;
-g_mlp_bind(&net);
+g_mlp_vtable(&net);
 
 if (net.Create(&net, &pages)) {
     net.Init_Weights_Seeded(&net, 0.0f, 1234u);
@@ -58,7 +58,7 @@ if (net.Create(&net, &pages)) {
 ```
 
 ## Common mistakes / tips
-- Call `g_mlp_bind()` before `Create()`.
+- Call `g_mlp_vtable()` before `Create()`.
 - You need at least 2 pages (at least input->hidden/output structure).
 - The page buffers must be connected correctly between layers.
 - Use `Init_Weights_Seeded()` if you want the same result every run.

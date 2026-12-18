@@ -15,7 +15,7 @@ Use `g_pool` after convolution layers to:
 This layer has **no trainable weights**.
 
 ## How it works (simple flow)
-1. **Bind** the pool object (`g_pool_bind`).
+1. **Bind** the pool object (`g_pool_vtable`).
 2. Fill in settings (input size, kernel size, stride).
 3. Point buffers to memory you own (`x`, `y`, `de_dy`, optional `de_dx`, `argmax`).
 4. **Create** the layer (`Create`) to validate settings.
@@ -39,7 +39,7 @@ This layer has **no trainable weights**.
 #include "g_pool.h"
 
 g_pool_t pool;
-g_pool_bind(&pool);
+g_pool_vtable(&pool);
 
 /* fill pool fields and buffers here */
 
@@ -53,7 +53,7 @@ if (pool.Create(&pool)) {
 ```
 
 ## Common mistakes / tips
-- Call `g_pool_bind()` before `Create()`.
+- Call `g_pool_vtable()` before `Create()`.
 - `argmax` buffer is required.
 - `de_dx` is optional (can be `NULL`) if you do not need input gradients.
 - Pooling does not learn parameters, so there are no weights to initialize.

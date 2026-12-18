@@ -61,7 +61,7 @@ typedef struct g_neurons_t {
  *
  * @param[in,out] self  Neuron object to link. NULL is tolerated (no-op).
  */
-extern void g_neuron_bind(g_neuron_t *self);
+extern void g_neuron_vtable(g_neuron_t *self);
 
 /**
  * @brief Map an activation type to its elementwise implementation callback.
