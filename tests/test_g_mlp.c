@@ -1493,6 +1493,50 @@ static void test_lr_decay(void) {
     fixture_free(&f);
 }
 
+static void test_lr_no_base_preserves_lr(void) {
+    Fixture   f;
+    g_mlp_t   net;
+    const int dims[] = {2, 3, 2};
+    const int L      = 2;
+
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+
+    if (!fixture_build(&f, dims, L, acts, af_lens, 0.01f)) {
+        printf("FAIL test_lr_no_base_preserves_lr: fixture build\n");
+        return;
+    }
+
+    g_mlp_vtable(&net);
+    net.lr_decay = 0.5f;
+    CHECK(net.Create(&net, &f.wrap), "no-base lr: network Create");
+    net.Init_Weights_Seeded(&net, 0.0f, 42u);
+
+    const float in[] = {0.7f, -0.4f};
+    const float tg[] = {0.8f, 0.1f};
+    f_vector_t  tgt  = {(float *)tg, dims[L]};
+
+    memcpy(f.pages[0].x.ptr, in, sizeof(in));
+
+    for (int k = 0; k < L; ++k) {
+        CHECK(f.pages[k].lr_base == 0.0f, "no-base lr: lr_base is zero");
+    }
+
+    const float lr0_before = f.pages[0].lr;
+    const float lr1_before = f.pages[1].lr;
+
+    net.Step_Forward(&net);
+    net.Step_Errors(&net, &tgt);
+    net.Step_Adjust(&net);
+
+    // lr_base == 0 disables the schedule; only the heuristic delta applies.
+    CHECK(fabsf(f.pages[0].lr - lr0_before) <= 0.0005f + 1e-6f, "no-base lr: page lr preserved");
+    CHECK(fabsf(f.pages[1].lr - lr1_before) <= 0.0005f + 1e-6f, "no-base lr: output lr preserved");
+
+    net.Destroy(&net);
+    fixture_free(&f);
+}
+
 static void test_extreme_learning_rates(void) {
     const int               dims[] = {2, 2, 1};
     const g_act_func_type_t acts[] = {LINEAR, SIGMOID};
@@ -1949,6 +1993,7 @@ int main(void) {
     // Momentum / Learning Rate Scheduling
     test_momentum_update();
     test_lr_decay();
+    test_lr_no_base_preserves_lr();
     test_extreme_learning_rates();
 
     // Hot Weight Updates

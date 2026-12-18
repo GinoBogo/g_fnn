@@ -97,8 +97,8 @@ cd build
     -s ../examples/g_mlp_7segment_led/mlp_outputs.set1
 
 ./examples/g_mlp_7segment_led/g_mlp_7segment_led -v \
-    -d ../examples/g_mlp_7segment_led/mlp_dataset.set1 \
-    -s ../examples/g_mlp_7segment_led/mlp_outputs.set1
+    -d ../examples/g_mlp_7segment_led/mlp_dataset.set2 \
+    -s ../examples/g_mlp_7segment_led/mlp_outputs.set2
 ```
 
 Training is required first: `-x mlp_weights.cfg` stores the trained weights

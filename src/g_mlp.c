@@ -369,7 +369,8 @@ static void Step_Errors(struct g_mlp_t *self, f_vector_t *actual_outputs) {
 /**
  * @brief Adjust every layer's learning rate (in layer order).
  *
- * Applies the lr_base * lr_multiplier schedule, delegates to each layer's
+ * Applies the lr_base * lr_multiplier schedule to layers with lr_base > 0,
+ * preserving lr for layers with lr_base == 0, delegates to each layer's
  * Step_Adjust, then decays the multiplier for the next sample.
  *
  * @param[in,out] self  Network to adjust.
@@ -384,8 +385,10 @@ static void Step_Adjust(struct g_mlp_t *self) {
         for (int k = 0; k < L; ++k) {
             g_layer_t *layer_k = &self->layers.ptr[k];
 
-            // apply learning-rate schedule (lr_base * running multiplier)
-            layer_k->page->lr = layer_k->page->lr_base * self->lr_multiplier;
+            // apply the schedule only when lr_base is configured
+            if (layer_k->page->lr_base > 0.0f) {
+                layer_k->page->lr = layer_k->page->lr_base * self->lr_multiplier;
+            }
 
             layer_k->Step_Adjust(layer_k);
         }

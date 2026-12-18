@@ -397,6 +397,7 @@ def generate_source(stages, dense, date):
             lines.append(f"    {target}.af_args.ptr = {name}_AF_ARGS;")
             lines.append(f"    {target}.af_args.len = SIZEOF({name}_AF_ARGS);")
             lines.append(f"    {target}.lr = {stage['lr']}f;")
+            lines.append(f"    {target}.lr_base = {stage['lr']}f;")
             lines.append(f"    {target}.mse = 0.0f;")
             lines.append("")
             conv_n += 1
@@ -477,6 +478,7 @@ def generate_source(stages, dense, date):
         lines.append(f"    PAGE[{d_n}].de_dy.ptr = {name}_dE_dY;")
         lines.append(f"    PAGE[{d_n}].de_dy.len = SIZEOF({name}_dE_dY);")
         lines.append(f"    PAGE[{d_n}].lr = {name}_LR;")
+        lines.append(f"    PAGE[{d_n}].lr_base = {name}_LR;")
         lines.append(f"    PAGE[{d_n}].mse = 0.0f;")
         lines.append(f"    PAGE[{d_n}].af_type = {name}_AF_TYPE;")
         lines.append(f"    PAGE[{d_n}].af_args.ptr = {name}_AF_ARGS;")

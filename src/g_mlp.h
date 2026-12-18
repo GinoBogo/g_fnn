@@ -51,7 +51,7 @@ typedef struct g_mlp_t {
     // loss / scheduling
     g_loss_type_t loss_type;       ///< Loss function used by Step_Errors.
     float         lr_decay;        ///< Multiplicative LR decay per sample (< 1.0f decays).
-    float         lr_multiplier;   ///< Running decay multiplier, applied to lr_base.
+    float         lr_multiplier;   ///< Running decay multiplier applied when page lr_base > 0.
     int           samples_trained; ///< Step_Adjust calls (one per sample).
 
     // functions
@@ -86,6 +86,9 @@ typedef struct g_mlp_t {
     void (*Step_Errors)(struct g_mlp_t *self, f_vector_t *actual_outputs);
     /**
      * @brief Adjust every layer's learning rate, in order.
+     *
+     * Applies lr_base * lr_multiplier to pages with lr_base > 0 and leaves
+     * other pages' lr unchanged before the per-layer heuristic.
      */
     void (*Step_Adjust)(struct g_mlp_t *self);
     /**

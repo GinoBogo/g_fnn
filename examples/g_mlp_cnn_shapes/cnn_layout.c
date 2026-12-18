@@ -116,6 +116,7 @@ bool cnn_layout_init(cnn_layout_t *layout) {
     layout->conv[0].af_args.ptr = CONV1_AF_ARGS;
     layout->conv[0].af_args.len = SIZEOF(CONV1_AF_ARGS);
     layout->conv[0].lr          = 0.002f;
+    layout->conv[0].lr_base     = 0.002f;
     layout->conv[0].mse         = 0.0f;
 
     // POOL1: 4x8x8 -> 4x4x4
@@ -157,6 +158,7 @@ bool cnn_layout_init(cnn_layout_t *layout) {
     layout->conv[1].af_args.ptr = CONV2_AF_ARGS;
     layout->conv[1].af_args.len = SIZEOF(CONV2_AF_ARGS);
     layout->conv[1].lr          = 0.002f;
+    layout->conv[1].lr_base     = 0.002f;
     layout->conv[1].mse         = 0.0f;
 
     // POOL2: 8x4x4 -> 8x2x2
@@ -203,6 +205,7 @@ bool cnn_layout_init(cnn_layout_t *layout) {
     PAGE[0].de_dy.ptr   = D0_dE_dY;
     PAGE[0].de_dy.len   = SIZEOF(D0_dE_dY);
     PAGE[0].lr          = D0_LR;
+    PAGE[0].lr_base     = D0_LR;
     PAGE[0].mse         = 0.0f;
     PAGE[0].af_type     = D0_AF_TYPE;
     PAGE[0].af_args.ptr = D0_AF_ARGS;
@@ -225,6 +228,7 @@ bool cnn_layout_init(cnn_layout_t *layout) {
     PAGE[1].de_dy.ptr   = D1_dE_dY;
     PAGE[1].de_dy.len   = SIZEOF(D1_dE_dY);
     PAGE[1].lr          = D1_LR;
+    PAGE[1].lr_base     = D1_LR;
     PAGE[1].mse         = 0.0f;
     PAGE[1].af_type     = D1_AF_TYPE;
     PAGE[1].af_args.ptr = D1_AF_ARGS;

@@ -255,6 +255,7 @@ def generate_linking_body(layers):
             ("de_dy.ptr", f"{lname}_dE_dY"),
             ("de_dy.len", f"SIZEOF({lname}_dE_dY)"),
             ("lr", f"{lname}_LR"),
+            ("lr_base", f"{lname}_LR"),
             ("af_type", f"{lname}_AF_TYPE"),
             ("af_args.ptr", f"{lname}_AF_ARGS"),
             ("af_args.len", f"SIZEOF({lname}_AF_ARGS)"),

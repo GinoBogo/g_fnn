@@ -65,6 +65,7 @@ g_pages_t mlp_layout_to_pages(void) {
     page[0].de_dy.ptr   = L01_dE_dY;
     page[0].de_dy.len   = SIZEOF(L01_dE_dY);
     page[0].lr          = L01_LR;
+    page[0].lr_base     = L01_LR;
     page[0].af_type     = L01_AF_TYPE;
     page[0].af_args.ptr = L01_AF_ARGS;
     page[0].af_args.len = SIZEOF(L01_AF_ARGS);
@@ -85,6 +86,7 @@ g_pages_t mlp_layout_to_pages(void) {
     page[1].de_dy.ptr   = L02_dE_dY;
     page[1].de_dy.len   = SIZEOF(L02_dE_dY);
     page[1].lr          = L02_LR;
+    page[1].lr_base     = L02_LR;
     page[1].af_type     = L02_AF_TYPE;
     page[1].af_args.ptr = L02_AF_ARGS;
     page[1].af_args.len = SIZEOF(L02_AF_ARGS);
@@ -105,6 +107,7 @@ g_pages_t mlp_layout_to_pages(void) {
     page[2].de_dy.ptr   = L03_dE_dY;
     page[2].de_dy.len   = SIZEOF(L03_dE_dY);
     page[2].lr          = L03_LR;
+    page[2].lr_base     = L03_LR;
     page[2].af_type     = L03_AF_TYPE;
     page[2].af_args.ptr = L03_AF_ARGS;
     page[2].af_args.len = SIZEOF(L03_AF_ARGS);
