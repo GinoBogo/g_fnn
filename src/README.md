@@ -27,7 +27,7 @@ copyable, and have no constructor/destructor overhead beyond the explicit
 `Create`/`Destroy` calls you control.
 
 **On-the-fly weight replacement.** All weights of a network can be replaced
-in place with `g_mlp_set_weights` or `g_cnn_set_weights`, or one layer at a
+in place with `g_mlp_set_weights` or `cnn.Set_Weights(...)`, or one layer at a
 time with `g_layer_set_weights` / `g_mlp_set_layer_weights`. Updates require
 a sample boundary and an exact, finite weight layout; failed updates change
 nothing. This lets a ground station push new weights without reallocating or
@@ -207,8 +207,8 @@ and never allocate or re-alias buffers.
 
 - **API**: use `g_layer_set_weights`, `g_mlp_set_weights`,
   `g_mlp_set_layer_weights`, `g_conv_set_weights`, or
-  `g_cnn_set_weights`. Read current weights back with the matching
-  `*_get_weights` functions.
+  `cnn.Set_Weights(...)`. Read current weights back with the matching
+  `*_get_weights` functions, or `cnn.Get_Weights(...)` for a CNN.
 - **Layout**: dense layers store weights row-major with the bias in the last
   column of each row. A network buffer concatenates its layers in order. A
   convolution buffer stores `w` then `b`. A CNN buffer stores convolution

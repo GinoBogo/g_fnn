@@ -35,7 +35,7 @@ It saves you from manually calling every stage in the right order.
 - `Create(...)`: checks wiring/rules and creates the dense head.
 - `Init_Weights_Seeded(...)`: initializes dense head and conv stages in a repeatable way.
 - `Step_Forward/Errors/Adjust/Backward`: runs the whole CNN pipeline.
-- `g_cnn_get_weights(...)` / `g_cnn_set_weights(...)`: copy or replace all trainable weights (conv + dense).
+- `Get_Weights(...)` / `Set_Weights(...)`: copy or replace all trainable weights (conv + dense).
 
 ## Small example (simplified)
 ```c
@@ -62,5 +62,5 @@ if (cnn.Create(&cnn, stages, stages_len, &pages)) {
 - Stage objects must already be created/safe before `g_cnn.Create()`.
 - Buffer wiring rules are strict (stage outputs/gradients and dense input must match as expected).
 - Training steps must run in order.
-- `g_cnn_set_weights()` works only at a safe sample boundary and validates all values.
+- `Set_Weights()` works only at a safe sample boundary and validates all values.
 - `Destroy()` destroys the dense head and resets the runner (it does not free your buffers).

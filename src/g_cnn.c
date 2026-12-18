@@ -561,6 +561,121 @@ static void Init_Weights(struct g_cnn_t *self, float bias) {
 }
 
 /**
+ * @brief Copy all CNN weights into @p dst.
+ *
+ * Layout: convolution stages in stage order (each @c w then @c b), then the
+ * dense head layers in order (row-major, bias in the last column). Pool stages
+ * contribute no values. Allowed mid-sample; requires a safe runner.
+ *
+ * @param[in]  self   Safe CNN runner.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal the total
+ *                    weight count.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe runner/stages/dense head.
+ */
+static bool Get_Weights(const g_cnn_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
+
+    if (rvalue) {
+        const int expected = _cnn_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected);
+    }
+
+    if (rvalue) {
+        int offset = 0;
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            const g_cnn_stage_t *stage = &self->stages[k];
+
+            if (stage->kind == G_CNN_CONV) {
+                const g_conv_t *conv = stage->u.conv;
+
+                memcpy(dst + offset, conv->w.ptr, (size_t)conv->w.len * sizeof(float));
+                offset += conv->w.len;
+
+                memcpy(dst + offset, conv->b.ptr, (size_t)conv->b.len * sizeof(float));
+                offset += conv->b.len;
+            }
+        }
+
+        for (int k = 0; k < self->dense.layers.len; ++k) {
+            const g_layer_t *layer  = &self->dense.layers.ptr[k];
+            const int        lcount = layer->page->w.row * layer->page->w.col;
+
+            memcpy(dst + offset, layer->page->w.ptr, (size_t)lcount * sizeof(float));
+            offset += lcount;
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace all CNN weights in place.
+ *
+ * Hot weight update: accepted only at a sample boundary. Validates the whole
+ * source buffer (exact count, all finite values) before copying into
+ * convolution stages and dense head. On success clears dense head layer
+ * momentum velocity buffers. On failure no weights are modified.
+ *
+ * @param[in,out] self   CNN runner to update.
+ * @param[in]     src    Source weights (same layout as Get_Weights).
+ * @param[in]     count  Source length in floats; must equal the total weight
+ *                       count.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+static bool Set_Weights(g_cnn_t *self, const float *src, int count) {
+    bool rvalue = _cnn_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = _cnn_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        int offset = 0;
+
+        for (int k = 0; k < self->stages_len; ++k) {
+            g_cnn_stage_t *stage = &self->stages[k];
+
+            if (stage->kind == G_CNN_CONV) {
+                g_conv_t *conv = stage->u.conv;
+
+                memcpy(conv->w.ptr, src + offset, (size_t)conv->w.len * sizeof(float));
+                offset += conv->w.len;
+
+                memcpy(conv->b.ptr, src + offset, (size_t)conv->b.len * sizeof(float));
+                offset += conv->b.len;
+            }
+        }
+
+        for (int k = 0; k < self->dense.layers.len; ++k) {
+            g_layer_t *layer  = &self->dense.layers.ptr[k];
+            const int  lcount = layer->page->w.row * layer->page->w.col;
+
+            memcpy(layer->page->w.ptr, src + offset, (size_t)lcount * sizeof(float));
+            offset += lcount;
+
+            float *velocity = layer->page->velocity.ptr;
+
+            if (velocity != NULL) {
+                const int v_len = layer->page->velocity.row * layer->page->velocity.col;
+
+                for (int i = 0; i < v_len; ++i) {
+                    velocity[i] = 0.0f;
+                }
+            }
+        }
+    }
+
+    return rvalue;
+}
+
+/**
  * @brief Run every stage forward in order, then the dense head.
  *
  * @param[in,out] self  Runner to evaluate.
@@ -730,126 +845,13 @@ void g_cnn_vtable(g_cnn_t *self) {
         self->Destroy             = Destroy;
         self->Init_Weights        = Init_Weights;
         self->Init_Weights_Seeded = Init_Weights_Seeded;
+        self->Get_Weights         = Get_Weights;
+        self->Set_Weights         = Set_Weights;
         self->Step_Forward        = Step_Forward;
         self->Step_Errors         = Step_Errors;
         self->Step_Adjust         = Step_Adjust;
         self->Step_Backward       = Step_Backward;
     }
-}
-
-/**
- * @brief Copy all CNN weights into @p dst.
- *
- * Layout: convolution stages in stage order (each @c w then @c b), then the
- * dense head layers in order (row-major, bias in the last column). Pool stages
- * contribute no values. Allowed mid-sample; requires a safe runner.
- *
- * @param[in]  self   Safe CNN runner.
- * @param[out] dst    Destination buffer; must be non-NULL.
- * @param[in]  count  Destination length in floats; must equal the total
- *                    weight count.
- * @return true on success; false on invalid arguments, size mismatch or
- *         unsafe runner/stages/dense head.
- */
-bool g_cnn_get_weights(const g_cnn_t *self, float *dst, int count) {
-    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
-
-    if (rvalue) {
-        const int expected = _cnn_weights_count(self);
-
-        rvalue = (expected > 0) && (count == expected);
-    }
-
-    if (rvalue) {
-        int offset = 0;
-
-        for (int k = 0; k < self->stages_len; ++k) {
-            const g_cnn_stage_t *stage = &self->stages[k];
-
-            if (stage->kind == G_CNN_CONV) {
-                const g_conv_t *conv = stage->u.conv;
-
-                memcpy(dst + offset, conv->w.ptr, (size_t)conv->w.len * sizeof(float));
-                offset += conv->w.len;
-
-                memcpy(dst + offset, conv->b.ptr, (size_t)conv->b.len * sizeof(float));
-                offset += conv->b.len;
-            }
-        }
-
-        for (int k = 0; k < self->dense.layers.len; ++k) {
-            const g_layer_t *layer  = &self->dense.layers.ptr[k];
-            const int        lcount = layer->page->w.row * layer->page->w.col;
-
-            memcpy(dst + offset, layer->page->w.ptr, (size_t)lcount * sizeof(float));
-            offset += lcount;
-        }
-    }
-
-    return rvalue;
-}
-
-/**
- * @brief Replace all CNN weights in place.
- *
- * Hot weight update: accepted only at a sample boundary. Validates the whole
- * source buffer (exact count, all finite values) before copying into
- * convolution stages and dense head. On success clears dense head layer
- * momentum velocity buffers. On failure no weights are modified.
- *
- * @param[in,out] self   CNN runner to update.
- * @param[in]     src    Source weights (same layout as g_cnn_get_weights).
- * @param[in]     count  Source length in floats; must equal the total weight
- *                       count.
- * @return true on success; false on invalid arguments, unsafe point, size
- *         mismatch or non-finite source values.
- */
-bool g_cnn_set_weights(g_cnn_t *self, const float *src, int count) {
-    bool rvalue = _cnn_update_safe(self) && (src != NULL);
-
-    if (rvalue) {
-        const int expected = _cnn_weights_count(self);
-
-        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
-    }
-
-    if (rvalue) {
-        int offset = 0;
-
-        for (int k = 0; k < self->stages_len; ++k) {
-            g_cnn_stage_t *stage = &self->stages[k];
-
-            if (stage->kind == G_CNN_CONV) {
-                g_conv_t *conv = stage->u.conv;
-
-                memcpy(conv->w.ptr, src + offset, (size_t)conv->w.len * sizeof(float));
-                offset += conv->w.len;
-
-                memcpy(conv->b.ptr, src + offset, (size_t)conv->b.len * sizeof(float));
-                offset += conv->b.len;
-            }
-        }
-
-        for (int k = 0; k < self->dense.layers.len; ++k) {
-            g_layer_t *layer  = &self->dense.layers.ptr[k];
-            const int  lcount = layer->page->w.row * layer->page->w.col;
-
-            memcpy(layer->page->w.ptr, src + offset, (size_t)lcount * sizeof(float));
-            offset += lcount;
-
-            float *velocity = layer->page->velocity.ptr;
-
-            if (velocity != NULL) {
-                const int v_len = layer->page->velocity.row * layer->page->velocity.col;
-
-                for (int i = 0; i < v_len; ++i) {
-                    velocity[i] = 0.0f;
-                }
-            }
-        }
-    }
-
-    return rvalue;
 }
 
 // -----------------------------------------------------------------------------
