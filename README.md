@@ -8,8 +8,7 @@ It also targets space-grade MCUs for satellite applications, where a single
 core around 300 MHz is typical equipment. A long-term goal is to support
 large language models (LLMs) on such hardware.
 
-The project name is `g_nnet`. Its dense feed-forward network module is
-named `g_mlp` (`g_mlp_t`), a Multi-Layer Perceptron, while `g_cnn` provides
+`g_nnet` provides `g_mlp`, a Multi-Layer Perceptron, and `g_cnn` for
 convolutional building blocks.
 
 **Explicit memory ownership.** Every float buffer is caller-owned and passed
@@ -23,6 +22,13 @@ tight resource budgets.
 algorithm, so a model can keep learning after it is already deployed. This
 matters for unmanned or remote systems such as satellites, which may need to
 adapt without a human operator on site.
+
+**On-the-fly weight replacement.** All weights of a network can be replaced
+in place with `g_mlp_set_weights` or `g_cnn_set_weights`, or one layer at a
+time with `g_layer_set_weights` / `g_mlp_set_layer_weights`. Updates require
+a sample boundary and an exact, finite weight layout; failed updates change
+nothing. This lets a ground station push new weights without reallocating or
+re-aliasing buffers.
 
 ## A quick primer
 
