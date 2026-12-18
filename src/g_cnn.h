@@ -25,7 +25,10 @@
  *   (safe) before g_cnn.Create.
  * - The dense head is an ordinary g_mlp_t over @p pages (at least two
  *   chained pages). Its first page's x buffer must alias the last stage's flat
- *   output y buffer (same pointer, same element count c*h*w).
+ *   output y buffer (same pointer, same element count c*h*w). The dense
+ *   layers/neurons/velocity are caller-owned and supplied through
+ *   dense_resources (see g_mlp_resources_t); g_cnn never allocates or frees
+ *   them. Configure dense_resources after g_cnn_vtable() and before Create.
  * - Forward buffers chain zero-copy: stage[k].x aliases stage[k-1].y.
  * - Gradient buffers chain in reverse: stage[k].de_dy aliases
  *   stage[k+1].de_dx for k = 0..n_stages-2. Stage 0 de_dx may be NULL; the
@@ -72,14 +75,17 @@ typedef struct g_cnn_stage_t {
  * @brief Hybrid CNN runner: convolution/pooling stages feeding a dense head.
  *
  * Stages and pages are caller-owned; the embedded dense head is created and
- * destroyed by the runner. See the Contract block above for chaining rules.
+ * destroyed by the runner, but its layer/neuron arrays and velocity are
+ * caller-owned via dense_resources. See the Contract block above for chaining
+ * rules.
  */
 typedef struct g_cnn_t {
     // variables
-    g_cnn_stage_t *stages;     ///< Caller-owned stage array.
-    int            stages_len; ///< Number of stages.
-    g_pages_t     *pages;      ///< Caller-owned page array for the dense head.
-    g_mlp_t        dense;      ///< Embedded dense classification head.
+    g_cnn_stage_t    *stages;          ///< Caller-owned stage array.
+    int               stages_len;      ///< Number of stages.
+    g_pages_t        *pages;           ///< Caller-owned page array for the dense head.
+    g_mlp_t           dense;           ///< Embedded dense classification head (layers/neurons/velocity caller-owned via dense_resources).
+    g_mlp_resources_t dense_resources; ///< Caller-owned dense layers/neurons, configured before Create.
 
     // functions
     /**
@@ -135,8 +141,9 @@ typedef struct g_cnn_t {
  * @brief Bind a CNN runner object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy).
- * Clears the stage/page pointers, resets the embedded dense network and clears
- * the safety/step flags.
+ * Clears the stage/page pointers and dense_resources (re-supply dense_resources
+ * before Create), resets the embedded dense network and clears the safety/step
+ * flags. Destroy does not clear dense_resources or free caller-owned buffers.
  *
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
  */

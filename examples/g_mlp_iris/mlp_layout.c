@@ -13,14 +13,16 @@
 float L00_Y[4] = {0.0f};
 
 // layer 1: hidden layer
-float             L01_W[16][5]   = {{0.0f}};
-float             L01_Z[16]      = {0.0f};
-float             L01_Y[16]      = {0.0f};
-float             L01_dY_dZ[16]  = {0.0f};
-float             L01_dE_dY[16]  = {0.0f};
-float             L01_LR         = 0.01f;
-g_act_func_type_t L01_AF_TYPE    = LEAKY_RELU;
-float             L01_AF_ARGS[1] = {0.01f};
+float             L01_W[16][5]    = {{0.0f}};
+float             L01_Z[16]       = {0.0f};
+float             L01_Y[16]       = {0.0f};
+float             L01_dY_dZ[16]   = {0.0f};
+float             L01_dE_dY[16]   = {0.0f};
+float             L01_LR          = 0.01f;
+g_act_func_type_t L01_AF_TYPE     = LEAKY_RELU;
+float             L01_AF_ARGS[1]  = {0.01f};
+g_neuron_t        L01_NEURONS[16] = {0};
+float             L01_V[16][5]    = {{0.0f}};
 
 // layer 2: output layer
 float             L02_W[3][17]   = {{0.0f}};
@@ -31,6 +33,12 @@ float             L02_dE_dY[3]   = {0.0f};
 float             L02_LR         = 0.05f;
 g_act_func_type_t L02_AF_TYPE    = SOFTMAX;
 float             L02_AF_ARGS[2] = {0.0f, 0.0f};
+g_neuron_t        L02_NEURONS[3] = {0};
+float             L02_V[3][17]   = {{0.0f}};
+
+// Caller-owned MLP resources (bound before Create)
+g_layer_t   mlp_layers[2]  = {0};
+g_neurons_t mlp_neurons[2] = {0};
 
 // layer 2: actual outputs (Y target)
 float OUT_YT[3] = {0.0f};
@@ -38,50 +46,73 @@ float OUT_YT[3] = {0.0f};
 g_page_t page[2];
 
 g_pages_t mlp_layout_to_pages(void) {
+    mlp_neurons[0].ptr = L01_NEURONS;
+    mlp_neurons[0].len = SIZEOF(L01_NEURONS);
+    mlp_neurons[1].ptr = L02_NEURONS;
+    mlp_neurons[1].len = SIZEOF(L02_NEURONS);
     // Layer 1
     g_page_reset(&page[0]);
-    page[0].l_id        = 0;
-    page[0].x.ptr       = L00_Y;
-    page[0].x.len       = SIZEOF(L00_Y);
-    page[0].w.ptr       = (float *)L01_W;
-    page[0].w.row       = SIZEOF(L01_W);
-    page[0].w.col       = SIZEOF(L01_W[0]);
-    page[0].z.ptr       = L01_Z;
-    page[0].z.len       = SIZEOF(L01_Z);
-    page[0].y.ptr       = L01_Y;
-    page[0].y.len       = SIZEOF(L01_Y);
-    page[0].dy_dz.ptr   = L01_dY_dZ;
-    page[0].dy_dz.len   = SIZEOF(L01_dY_dZ);
-    page[0].de_dy.ptr   = L01_dE_dY;
-    page[0].de_dy.len   = SIZEOF(L01_dE_dY);
-    page[0].lr          = L01_LR;
-    page[0].lr_base     = L01_LR;
-    page[0].af_type     = L01_AF_TYPE;
-    page[0].af_args.ptr = L01_AF_ARGS;
-    page[0].af_args.len = SIZEOF(L01_AF_ARGS);
+    page[0].l_id         = 0;
+    page[0].x.ptr        = L00_Y;
+    page[0].x.len        = SIZEOF(L00_Y);
+    page[0].w.ptr        = (float *)L01_W;
+    page[0].w.row        = SIZEOF(L01_W);
+    page[0].w.col        = SIZEOF(L01_W[0]);
+    page[0].z.ptr        = L01_Z;
+    page[0].z.len        = SIZEOF(L01_Z);
+    page[0].y.ptr        = L01_Y;
+    page[0].y.len        = SIZEOF(L01_Y);
+    page[0].dy_dz.ptr    = L01_dY_dZ;
+    page[0].dy_dz.len    = SIZEOF(L01_dY_dZ);
+    page[0].de_dy.ptr    = L01_dE_dY;
+    page[0].de_dy.len    = SIZEOF(L01_dE_dY);
+    page[0].velocity.ptr = (float *)L01_V;
+    page[0].velocity.row = SIZEOF(L01_V);
+    page[0].velocity.col = SIZEOF(L01_V[0]);
+    page[0].lr           = L01_LR;
+    page[0].lr_base      = L01_LR;
+    page[0].af_type      = L01_AF_TYPE;
+    page[0].af_args.ptr  = L01_AF_ARGS;
+    page[0].af_args.len  = SIZEOF(L01_AF_ARGS);
     // Layer 2
     g_page_reset(&page[1]);
-    page[1].l_id        = 1;
-    page[1].x.ptr       = L01_Y;
-    page[1].x.len       = SIZEOF(L01_Y);
-    page[1].w.ptr       = (float *)L02_W;
-    page[1].w.row       = SIZEOF(L02_W);
-    page[1].w.col       = SIZEOF(L02_W[0]);
-    page[1].z.ptr       = L02_Z;
-    page[1].z.len       = SIZEOF(L02_Z);
-    page[1].y.ptr       = L02_Y;
-    page[1].y.len       = SIZEOF(L02_Y);
-    page[1].dy_dz.ptr   = L02_dY_dZ;
-    page[1].dy_dz.len   = SIZEOF(L02_dY_dZ);
-    page[1].de_dy.ptr   = L02_dE_dY;
-    page[1].de_dy.len   = SIZEOF(L02_dE_dY);
-    page[1].lr          = L02_LR;
-    page[1].lr_base     = L02_LR;
-    page[1].af_type     = L02_AF_TYPE;
-    page[1].af_args.ptr = L02_AF_ARGS;
-    page[1].af_args.len = SIZEOF(L02_AF_ARGS);
+    page[1].l_id         = 1;
+    page[1].x.ptr        = L01_Y;
+    page[1].x.len        = SIZEOF(L01_Y);
+    page[1].w.ptr        = (float *)L02_W;
+    page[1].w.row        = SIZEOF(L02_W);
+    page[1].w.col        = SIZEOF(L02_W[0]);
+    page[1].z.ptr        = L02_Z;
+    page[1].z.len        = SIZEOF(L02_Z);
+    page[1].y.ptr        = L02_Y;
+    page[1].y.len        = SIZEOF(L02_Y);
+    page[1].dy_dz.ptr    = L02_dY_dZ;
+    page[1].dy_dz.len    = SIZEOF(L02_dY_dZ);
+    page[1].de_dy.ptr    = L02_dE_dY;
+    page[1].de_dy.len    = SIZEOF(L02_dE_dY);
+    page[1].velocity.ptr = (float *)L02_V;
+    page[1].velocity.row = SIZEOF(L02_V);
+    page[1].velocity.col = SIZEOF(L02_V[0]);
+    page[1].lr           = L02_LR;
+    page[1].lr_base      = L02_LR;
+    page[1].af_type      = L02_AF_TYPE;
+    page[1].af_args.ptr  = L02_AF_ARGS;
+    page[1].af_args.len  = SIZEOF(L02_AF_ARGS);
 
     return (g_pages_t){.ptr = page, .len = SIZEOF(page)};
+}
+
+/**
+ * @brief Bind the layout's caller-owned resources to an MLP.
+ *
+ * Calls g_mlp_vtable() and points resources at mlp_layers/mlp_neurons.
+ * Call before Create(); re-call after Destroy() before re-Create().
+ */
+void mlp_layout_configure(g_mlp_t *net) {
+    g_mlp_vtable(net);
+    net->resources.layers     = mlp_layers;
+    net->resources.neurons    = mlp_neurons;
+    net->resources.layers_len = SIZEOF(mlp_layers);
 }
 
 // -----------------------------------------------------------------------------

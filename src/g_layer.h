@@ -19,6 +19,17 @@
  * @par Contract
  * - Call g_layer_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live layer is unsupported.
+ * - The neuron array and the page velocity are caller-owned: Create binds the
+ *   neurons supplied in self->neurons (one per page->y.len) and zeroes a
+ *   present page->velocity, but never allocates or frees either. Configure
+ *   self->neurons and page->velocity before Create.
+ * - The library performs no allocation or freeing. A failed Create returns
+ *   false, resets the layer to unsafe, and keeps the caller-owned neuron array
+ *   bound for a retry; it does not free caller memory.
+ * - Re-Create on a safe layer is unsupported: call Destroy first, then reconfigure
+ *   neurons/velocity and Create again.
+ * - momentum > 0 requires a non-NULL velocity with the same w shape; momentum
+ *   == 0 allows NULL velocity (plain SGD) or a present, validated velocity.
  * - Page buffers are caller-owned: they must outlive the layer/network and
  *   must not be resized or re-aliased after Create (contents of x/y may
  *   change per sample).
@@ -40,22 +51,33 @@
 /**
  * @brief A layer of neurons bound to one page.
  *
- * Owns its neuron array and exposes per-layer initialization and training
- * steps. See the Contract block above for buffer ownership and step order.
+ * The neuron array is caller-owned and configured in @c neurons before Create;
+ * Create binds/vtables those neurons and never allocates or frees them. See
+ * the Contract block above for buffer ownership and step order.
  */
 typedef struct g_layer_t {
     // variables
     int         l_id;    ///< Layer index.
     g_page_t   *page;    ///< Page shared with this layer's neurons.
-    g_neurons_t neurons; ///< Layer-owned neuron array.
+    g_neurons_t neurons; ///< Caller-owned neuron array (bound by Create).
 
     // functions
     /**
-     * @brief Allocate this layer's neurons for a page and bind it.
+     * @brief Bind this layer's caller-owned neurons to a page and create them.
+     *
+     * Validates the page and self->neurons (non-NULL, one neuron per
+     * page->y.len, no overlap with page buffers), links/creates every neuron,
+     * and zeroes a present page->velocity. Never allocates or frees. Re-Create
+     * on a safe layer is unsupported; a failed Create leaves the layer unsafe
+     * but keeps the caller-owned neuron array bound for a retry.
      */
     bool (*Create)(struct g_layer_t *self, g_page_t *page, int l_id);
     /**
-     * @brief Destroy neurons and free the layer-owned neuron array.
+     * @brief Reset the layer and its neurons without freeing caller memory.
+     *
+     * Destroys the neuron state in the caller-owned neuron array (if linked)
+     * and clears the page/neuron-view/safety fields. The array and
+     * page->velocity remain caller-owned and are untouched here.
      */
     void (*Destroy)(struct g_layer_t *self);
     /**
@@ -102,7 +124,8 @@ typedef struct g_layers_t {
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy);
  * re-binding a live layer is unsupported. Clears @c page, sets @c l_id to -1,
- * empties @c neurons and clears @c _is_safe and the step-order flags.
+ * empties @c neurons and clears @c _is_safe and the step-order flags. The
+ * caller-owned neuron array is not destroyed here (call it Destroy instead).
  *
  * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
  */
@@ -114,12 +137,14 @@ extern void g_layer_vtable(g_layer_t *self);
  * Checks (a snapshot at Create time; buffers must not be resized or re-aliased
  * afterwards): @p page and its @c x/@c w/@c z/@c y/@c dy_dz/ @c de_dy buffers
  * are non-NULL; @c page->l_id == @p l_id; no aliasing among @c x, @c z, @c y,
- * @c dy_dz, @c de_dy, @c af_args and any @c w row; @c x.len > 0; @c w.col ==
- * x.len + 1 (bias in the last column); @c w.row == z.len == y.len > 0; @c
- * dy_dz.len == z.len; @c de_dy.len == y.len; known activation type; finite,
- * non-negative @c lr and @c mse; finite @c momentum in [0, 1); and the
- * per-activation @c af_args requirements (LEAKY_RELU/ELU: len >= 1, PRELU:
- * len == y.len, SOFTMAX: len >= 2, always with a non-NULL pointer).
+ * @c dy_dz, @c de_dy, @c velocity, @c af_args and any @c w row (the caller-owned
+ * velocity buffer is included); @c x.len > 0; @c w.col == x.len + 1 (bias in
+ * the last column); @c w.row == z.len == y.len > 0; @c dy_dz.len == z.len; @c
+ * de_dy.len == y.len; known activation type; finite, non-negative @c lr and @c
+ * mse; finite @c momentum in [0, 1); @c velocity present and shape-matching @c
+ * w when @c momentum > 0 (plain SGD with momentum == 0 allows a NULL velocity);
+ * and the per-activation @c af_args requirements (LEAKY_RELU/ELU: len >= 1,
+ * PRELU: len == y.len, SOFTMAX: len >= 2, always with a non-NULL pointer).
  *
  * @param[in] page  Page to validate.
  * @param[in] l_id  Expected layer index.

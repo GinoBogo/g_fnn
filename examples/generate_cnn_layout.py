@@ -303,7 +303,17 @@ def generate_source(stages, dense, date):
         )
         lines.append(f"static float {name}_LR = {layer['lr']}f;")
         lines.append(f"static const g_act_func_type_t {name}_AF_TYPE = {layer['af']};")
+        # caller-owned neurons and momentum buffer (same shape as W)
+        lines.append(f"static g_neuron_t {name}_NEURONS[{layer['neurons']}] = {{0}};")
+        lines.append(
+            f"static float {name}_V[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};"
+        )
         lines.append("")
+
+    lines.append("// Caller-owned dense resources (layers + neuron descriptors)")
+    lines.append(f"static g_layer_t DENSE_LAYERS[{len(dense)}] = {{0}};")
+    lines.append(f"static g_neurons_t DENSE_NEURONS[{len(dense)}] = {{0}};")
+    lines.append("")
 
     lines.append("// actual outputs (Y target)")
     lines.append(f"static float OUT_YT[{dense[-1]['neurons']}] = {{0.0f}};")
@@ -483,6 +493,9 @@ def generate_source(stages, dense, date):
         lines.append(f"    PAGE[{d_n}].af_type = {name}_AF_TYPE;")
         lines.append(f"    PAGE[{d_n}].af_args.ptr = {name}_AF_ARGS;")
         lines.append(f"    PAGE[{d_n}].af_args.len = SIZEOF({name}_AF_ARGS);")
+        lines.append(f"    PAGE[{d_n}].velocity.ptr = (float *){name}_V;")
+        lines.append(f"    PAGE[{d_n}].velocity.row = SIZEOF({name}_V);")
+        lines.append(f"    PAGE[{d_n}].velocity.col = SIZEOF({name}_V[0]);")
         lines.append("")
 
     lines.append(f"    layout->pages = (g_pages_t){{PAGE, {len(dense)}}};")
@@ -499,10 +512,18 @@ def generate_source(stages, dense, date):
             ref = f".pool = &{stage['name']}"
             kind = "G_CNN_POOL"
         lines.append(f"    layout->stages[{n}] = (g_cnn_stage_t){{{kind}, {{{ref}}}}};")
+    for d_n, layer in enumerate(dense):
+        lines.append(f"    DENSE_NEURONS[{d_n}].ptr = D{d_n}_NEURONS;")
+        lines.append(f"    DENSE_NEURONS[{d_n}].len = SIZEOF(D{d_n}_NEURONS);")
+    lines.append("")
+
     lines.extend(
         [
             "",
             "    g_cnn_vtable(&layout->cnn);",
+            "    layout->cnn.dense_resources.layers     = DENSE_LAYERS;",
+            "    layout->cnn.dense_resources.neurons    = DENSE_NEURONS;",
+            f"    layout->cnn.dense_resources.layers_len = {len(dense)};",
             "    if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {",
             "        cnn_layout_destroy(layout);",
             "        return false;",

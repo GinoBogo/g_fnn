@@ -125,9 +125,10 @@ typedef struct g_page_t {
     float      mse;   ///< Mean squared gradient de_dy (lr heuristic, not loss).
 
     // momentum / scheduling
-    f_matrix_t velocity; ///< Momentum buffer, same shape as w.
-    float      momentum; ///< Momentum coefficient in [0, 1).
-    float      lr_base;  ///< Base learning rate for scheduling; 0 disables the schedule.
+    f_matrix_t velocity; ///< Caller-owned momentum buffer, same shape as w; required when momentum > 0, zeroed by Create (may be NULL for
+                         ///< momentum 0 / plain SGD).
+    float momentum;      ///< Momentum coefficient in [0, 1).
+    float lr_base;       ///< Base learning rate for scheduling; 0 disables the schedule.
 
     // activation function
     g_act_func_type_t af_type; ///< Activation function identifier.

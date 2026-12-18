@@ -52,3 +52,30 @@ if(G_MLP_TEST_SANITIZERS)
 endif()
 
 add_test(NAME test_g_cnn COMMAND test_g_cnn)
+
+# -----------------------------------------------------------------------------
+# No-allocation contract check: link src/ with --wrap on the allocation
+# symbols and run a smoke test that uses only caller-owned static buffers.
+# Any library malloc/calloc/realloc/free traps.
+# -----------------------------------------------------------------------------
+
+add_executable(
+    no_alloc_check
+    "no_alloc_check.c"
+    "../src/g_page.c"
+    "../src/g_neuron.c"
+    "../src/g_layer.c"
+    "../src/g_mlp.c"
+    "../src/g_random.c"
+    "../src/g_conv.c"
+    "../src/g_pool.c"
+    "../src/g_cnn.c"
+)
+
+target_link_libraries(no_alloc_check PRIVATE m)
+target_link_options(
+    no_alloc_check
+    PRIVATE "-Wl,--wrap=malloc" "-Wl,--wrap=calloc" "-Wl,--wrap=realloc" "-Wl,--wrap=free"
+)
+
+add_test(NAME no_alloc_check COMMAND no_alloc_check)

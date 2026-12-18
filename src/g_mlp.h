@@ -20,6 +20,12 @@
  * @par Contract
  * - Call g_mlp_vtable() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live network is unsupported.
+ * - The layer array, per-layer neuron arrays and momentum velocity are
+ *   caller-owned. Configure self->resources (after g_mlp_vtable) and the pages
+ *   before Create(); the MLP never allocates or frees them. momentum > 0 on a
+ *   page requires a matching caller-owned velocity (see g_layer_page_check).
+ * - Re-Create requires re-configuring self->resources; Destroy clears the
+ *   bound views but not the caller's buffers.
  * - Training steps must run in order per sample:
  *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
  *   (enforced per layer and at network level; out-of-order calls are no-ops).
@@ -37,16 +43,31 @@
 // SECTION: public types
 
 /**
+ * @brief Caller-owned layer/neuron resources for an MLP.
+ *
+ * The MLP does not allocate or free these; the caller must configure
+ * @c resources after g_mlp_vtable() and before Create(). @c layers is the
+ * writable layer array, @c neurons one neuron descriptor per layer, and
+ * @c layers_len the number of layers (must equal pages->len).
+ */
+typedef struct g_mlp_resources_t {
+    g_layer_t         *layers;     ///< Caller-owned writable layer array.
+    const g_neurons_t *neurons;    ///< Caller-owned neuron descriptors (one per layer).
+    int                layers_len; ///< Number of layers/neuron descriptors.
+} g_mlp_resources_t;
+
+/**
  * @brief Multi-Layer Perceptron over chained pages.
  *
- * Owns the layer array and the network-level loss/learning-rate state. The
- * page array is caller-owned. See the Contract block above for step order and
- * cross-entropy pairing rules.
+ * Does not own the layer array, neuron arrays or velocity; all are supplied
+ * through @c resources and the pages. The page array is caller-owned. See the
+ * Contract block above for step order and cross-entropy pairing rules.
  */
 typedef struct g_mlp_t {
     // variables
-    g_pages_t *pages;  ///< Caller-owned page array.
-    g_layers_t layers; ///< Layer-owned array created by Create.
+    g_pages_t        *pages;     ///< Caller-owned page array.
+    g_layers_t        layers;    ///< Bound view of the caller-owned layer array (set by Create).
+    g_mlp_resources_t resources; ///< Caller-owned layers/neuron descriptors, configured before Create.
 
     // loss / scheduling
     g_loss_type_t loss_type;       ///< Loss function used by Step_Errors.
@@ -56,11 +77,17 @@ typedef struct g_mlp_t {
 
     // functions
     /**
-     * @brief Create one layer per page and verify page chaining.
+     * @brief Create one layer per page using caller-owned resources.
+     *
+     * Uses self->resources (configured after g_mlp_vtable); never allocates
+     * or frees. Re-Create requires re-configuring resources.
      */
     bool (*Create)(struct g_mlp_t *self, g_pages_t *pages);
     /**
-     * @brief Destroy all layers and free the layer-owned array.
+     * @brief Destroy all layers without freeing caller-owned buffers.
+     *
+     * Resets layer state and clears the bound views/resources; the caller
+     * remains the owner of the layer/neuron arrays and page velocities.
      */
     void (*Destroy)(struct g_mlp_t *self);
     /**
@@ -119,7 +146,8 @@ typedef struct g_mlps_t {
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy);
  * re-binding a live network is unsupported. Clears @c pages, empties @c layers
- * and clears @c _is_safe.
+ * and @c resources, and clears @c _is_safe. Caller-owned buffers are not
+ * destroyed here (call Destroy instead).
  *
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
@@ -131,6 +159,8 @@ extern void g_mlp_vtable(g_mlp_t *self);
  * Requires at least two pages (@c len > 1), consecutive chaining (@c y[k].ptr
  * == x[k+1].ptr with equal lengths), and no other cross-page buffer sharing:
  * the chained @c y/@c x pair is the sole permitted alias between distinct pages.
+ * @c dy_dz, @c de_dy, @c velocity and @c af_args are included in the scan, so
+ * caller-owned scratch/velocity buffers must not be shared across pages.
  *
  * @param[in] pages  Page array to validate.
  * @return true if and only if all conditions hold. Per-page invariants are

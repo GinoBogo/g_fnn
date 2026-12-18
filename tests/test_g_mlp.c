@@ -34,14 +34,18 @@ static int g_failures = 0;
 // -----------------------------------------------------------------------------
 
 typedef struct Storage {
-    float *x, *w, *z, *y, *dydz, *dedy, *af;
+    float      *x, *w, *z, *y, *dydz, *dedy, *af;
+    g_neuron_t *neurons;  ///< Caller-owned neuron array (one per output neuron).
+    float      *velocity; ///< Caller-owned momentum buffer (same shape as w).
 } Storage;
 
 typedef struct Fixture {
-    g_page_t *pages;
-    Storage  *st;
-    int       L;
-    g_pages_t wrap;
+    g_page_t    *pages;
+    Storage     *st;
+    int          L;
+    g_layer_t   *layers;       ///< Caller-owned layer array.
+    g_neurons_t *neurons_desc; ///< Caller-owned neuron descriptors (one per layer).
+    g_pages_t    wrap;
 } Fixture;
 
 static float *alloc_f(int n) {
@@ -49,13 +53,15 @@ static float *alloc_f(int n) {
 }
 
 static void storage_alloc(Storage *s, int fan_in, int fan_out, int af_len) {
-    s->x    = alloc_f(fan_in);
-    s->w    = alloc_f(fan_out * (fan_in + 1));
-    s->z    = alloc_f(fan_out);
-    s->y    = alloc_f(fan_out);
-    s->dydz = alloc_f(fan_out);
-    s->dedy = alloc_f(fan_out);
-    s->af   = (af_len > 0) ? alloc_f(af_len) : NULL;
+    s->x        = alloc_f(fan_in);
+    s->w        = alloc_f(fan_out * (fan_in + 1));
+    s->z        = alloc_f(fan_out);
+    s->y        = alloc_f(fan_out);
+    s->dydz     = alloc_f(fan_out);
+    s->dedy     = alloc_f(fan_out);
+    s->af       = (af_len > 0) ? alloc_f(af_len) : NULL;
+    s->neurons  = calloc(fan_out > 0 ? fan_out : 1, sizeof(g_neuron_t));
+    s->velocity = alloc_f(fan_out * (fan_in + 1)); // zeroed: old calloc behavior
 }
 
 static void storage_free(Storage *s) {
@@ -66,6 +72,10 @@ static void storage_free(Storage *s) {
     free(s->dydz);
     free(s->dedy);
     free(s->af);
+    free(s->neurons);
+    free(s->velocity);
+    s->neurons  = NULL;
+    s->velocity = NULL;
 }
 
 static void page_fill(g_page_t *p, Storage *s, int id, int fan_in, int fan_out, g_act_func_type_t af, int af_len, float lr) {
@@ -97,15 +107,22 @@ static void page_fill(g_page_t *p, Storage *s, int id, int fan_in, int fan_out, 
     p->af_call     = NULL;
     p->af_args.ptr = s->af;
     p->af_args.len = af_len;
+
+    // caller-owned momentum buffer (same shape as w), zeroed by storage_alloc
+    p->velocity.ptr = s->velocity;
+    p->velocity.row = fan_out;
+    p->velocity.col = fan_in + 1;
 }
 
 // dims has L+1 entries; acts/af_lens have L entries (af_lens may be NULL -> 1)
 static int fixture_build(Fixture *f, const int *dims, int L, const g_act_func_type_t *acts, const int *af_lens, float lr) {
-    f->L     = L;
-    f->pages = calloc(L, sizeof(g_page_t));
-    f->st    = calloc(L, sizeof(Storage));
+    f->L            = L;
+    f->pages        = calloc(L, sizeof(g_page_t));
+    f->st           = calloc(L, sizeof(Storage));
+    f->layers       = calloc(L, sizeof(g_layer_t));
+    f->neurons_desc = calloc(L, sizeof(g_neurons_t));
 
-    if ((f->pages == NULL) || (f->st == NULL)) {
+    if ((f->pages == NULL) || (f->st == NULL) || (f->layers == NULL) || (f->neurons_desc == NULL)) {
         return 0;
     }
 
@@ -116,6 +133,10 @@ static int fixture_build(Fixture *f, const int *dims, int L, const g_act_func_ty
 
         storage_alloc(&f->st[k], fan_in, fan_out, af_len);
         page_fill(&f->pages[k], &f->st[k], k, fan_in, fan_out, acts[k], af_len, lr);
+
+        f->neurons_desc[k].ptr = f->st[k].neurons;
+        f->neurons_desc[k].len = fan_out;
+        g_layer_vtable(&f->layers[k]);
 
         // activation-arg defaults
         if (f->st[k].af != NULL) {
@@ -152,8 +173,40 @@ static void fixture_free(Fixture *f) {
     }
     free(f->st);
     free(f->pages);
-    f->st    = NULL;
-    f->pages = NULL;
+    free(f->layers);
+    free(f->neurons_desc);
+    f->st           = NULL;
+    f->pages        = NULL;
+    f->layers       = NULL;
+    f->neurons_desc = NULL;
+}
+
+/**
+ * @brief Bind an MLP to a fixture's caller-owned resources (vtable + config).
+ *
+ * Must be called after any Destroy/re-Create and before Create(); it vtable's
+ * the network and points its resources at the fixture's layer/neuron arrays.
+ */
+static void fixture_attach(Fixture *f, g_mlp_t *net) {
+    g_mlp_vtable(net);
+    net->resources.layers     = f->layers;
+    net->resources.neurons    = f->neurons_desc;
+    net->resources.layers_len = f->L;
+}
+
+/**
+ * @brief Configure a standalone layer with a Storage's caller-owned neurons.
+ */
+static void layer_configure(g_layer_t *layer, const g_page_t *page, Storage *s) {
+    layer->neurons.ptr = s->neurons;
+    layer->neurons.len = page->y.len;
+}
+
+/**
+ * @brief Configure a standalone layer with fixture layer k's neurons.
+ */
+static void fixture_layer_configure(g_layer_t *layer, Fixture *f, int k) {
+    layer->neurons = f->neurons_desc[k];
 }
 
 static float net_error(Fixture *f, const float *target) {
@@ -186,7 +239,7 @@ static int grad_check(const char              *label,
         return 1;
     }
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
 
     if (!net.Create(&net, &f.wrap)) {
         printf("FAIL grad_check(%s): network Create\n", label);
@@ -379,8 +432,8 @@ static void test_seeded_init_reproducibility(void) {
     CHECK(fixture_build(&fa, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture A");
     CHECK(fixture_build(&fb, dims, 2, acts, NULL, 0.01f) == 1, "seeded: fixture B");
 
-    g_mlp_vtable(&na);
-    g_mlp_vtable(&nb);
+    fixture_attach(&fa, &na);
+    fixture_attach(&fb, &nb);
     CHECK(na.Create(&na, &fa.wrap) == true, "seeded: create A");
     CHECK(nb.Create(&nb, &fb.wrap) == true, "seeded: create B");
 
@@ -429,6 +482,7 @@ static void test_partial_layer_create(void) {
     page_fill(&page, &s, 0, 2, 2, LEAKY_RELU, 0, 0.01f);
 
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "partial layer: invalid af_args rejected");
     CHECK(page.af_call == NULL, "partial layer: af_call not left stale after failure");
 
@@ -456,7 +510,7 @@ static void test_partial_network_create(void) {
     f.pages[1].af_args.ptr = NULL; // break layer 1 only
     f.pages[1].af_args.len = 0;
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap) == false, "partial net: invalid 2nd layer rejected");
 
     f.pages[1].af_args.ptr = f.st[1].af;
@@ -476,6 +530,7 @@ static void test_softmax_args_validation(void) {
     storage_alloc(&s, 2, 3, 1);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 1, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "softmax: short af_args rejected");
     CHECK(page.af_call == NULL, "softmax: af_call not set on failure");
     storage_free(&s);
@@ -484,6 +539,7 @@ static void test_softmax_args_validation(void) {
     storage_alloc(&s, 2, 3, 0);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 0, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "softmax: NULL af_args rejected");
     storage_free(&s);
 
@@ -492,6 +548,7 @@ static void test_softmax_args_validation(void) {
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 2, 0.01f);
     page.af_args.ptr = s.z;
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "softmax: af_args aliasing z rejected");
     storage_free(&s);
 
@@ -499,6 +556,7 @@ static void test_softmax_args_validation(void) {
     storage_alloc(&s, 2, 3, 2);
     page_fill(&page, &s, 0, 2, 3, SOFTMAX, 2, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == true, "softmax: len-2 af_args accepted");
     layer.Destroy(&layer);
     storage_free(&s);
@@ -513,6 +571,7 @@ static void test_page_validation(void) {
     storage_alloc(&s, 2, 2, 1);
     page_fill(&page, &s, 0, 2, 2, UNKNOWN, 1, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "validation: UNKNOWN af_type rejected");
     storage_free(&s);
 
@@ -520,6 +579,7 @@ static void test_page_validation(void) {
     storage_alloc(&s, 2, 2, 1);
     page_fill(&page, &s, 0, 2, 2, TANH, 1, -0.1f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "validation: negative lr rejected");
     storage_free(&s);
 
@@ -528,6 +588,7 @@ static void test_page_validation(void) {
     memset(&page, 0, sizeof(page));
     page_fill(&page, &s, 0, 2, 0, TANH, 1, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "validation: zero-row page rejected");
     storage_free(&s);
 }
@@ -556,7 +617,7 @@ static void test_matrix_corruption_guard(void) {
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "corrupt: fixture");
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap) == true, "corrupt: create");
 
     f.pages[0].w.row = 0;   // simulate post-Create mutation
@@ -576,6 +637,7 @@ static void test_af_args_length_validation(void) {
     storage_alloc(&s, 2, 2, 0);
     page_fill(&page, &s, 0, 2, 2, LEAKY_RELU, 0, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "af_args: LEAKY_RELU len=0 rejected");
     storage_free(&s);
 
@@ -583,6 +645,7 @@ static void test_af_args_length_validation(void) {
     storage_alloc(&s, 2, 2, 0);
     page_fill(&page, &s, 0, 2, 2, ELU, 0, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "af_args: ELU len=0 rejected");
     storage_free(&s);
 
@@ -590,6 +653,7 @@ static void test_af_args_length_validation(void) {
     storage_alloc(&s, 2, 3, 2); // y.len=3 but af_len=2
     page_fill(&page, &s, 0, 2, 3, PRELU, 2, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0) == false, "af_args: PRELU len!=y.len rejected");
     storage_free(&s);
 
@@ -597,6 +661,7 @@ static void test_af_args_length_validation(void) {
     storage_alloc(&s, 2, 3, 3);
     page_fill(&page, &s, 0, 2, 3, PRELU, 3, 0.01f);
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0), "af_args: PRELU correct len accepted");
     layer.Destroy(&layer);
     storage_free(&s);
@@ -729,6 +794,7 @@ static void test_init_rows_differ(void) {
         page_fill(&page, &s, 0, 3, 4, acts[a], 1, 0.01f);
 
         g_layer_vtable(&layer);
+        layer_configure(&layer, &page, &s);
         CHECK(layer.Create(&layer, &page, 0) == true, "init: layer create");
 
         g_random_seed(7u);
@@ -821,7 +887,7 @@ static void test_step_order(void) {
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "order: fixture");
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap) == true, "order: create");
     net.Init_Weights_Seeded(&net, 0.0f, 11u);
     memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
@@ -862,9 +928,21 @@ static void test_recreate_network(void) {
     CHECK(fixture_build(&fa, dimsA, 2, actsA, NULL, 0.01f) == 1, "recreate: fixture A");
     CHECK(fixture_build(&fb, dimsB, 2, actsB, NULL, 0.01f) == 1, "recreate: fixture B");
 
-    g_mlp_vtable(&net);
+    fixture_attach(&fa, &net);
     CHECK(net.Create(&net, &fa.wrap) == true, "recreate: first Create");
-    CHECK(net.Create(&net, &fb.wrap) == true, "recreate: second Create without Destroy");
+
+    // Invalid re-Create with stale fa resources against fb pages must be
+    // rejected without destroying the still-valid network.
+    CHECK(net.Create(&net, &fb.wrap) == false, "recreate: invalid resources rejected");
+    CHECK(net._is_safe, "recreate: old network intact after invalid re-Create");
+
+    net.Step_Forward(&net); // old (fa) config still usable
+    CHECK(net._fwd_done, "recreate: old network still forwardable");
+
+    // Destroy, then re-configure resources to fb and Create again.
+    net.Destroy(&net);
+    fixture_attach(&fb, &net);
+    CHECK(net.Create(&net, &fb.wrap) == true, "recreate: second Create with new resources");
 
     fb.pages[0].x.ptr[0] = 0.5f;
     net.Step_Forward(&net); // must run against config B
@@ -881,7 +959,7 @@ static void test_multiple_forward_no_backward(void) {
     g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "multi_fwd: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "multi_fwd: create");
     net.Init_Weights_Seeded(&net, 0.0f, 3u);
 
@@ -911,7 +989,7 @@ static void test_skip_step_adjust(void) {
     const float             target[] = {0.5f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "skip_adj: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "skip_adj: create");
     net.Init_Weights_Seeded(&net, 0.0f, 8u);
 
@@ -972,7 +1050,7 @@ static void test_cross_entropy_seed(void) {
         return;
     }
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
@@ -1020,7 +1098,7 @@ static void test_cross_entropy_mismatch(void) {
     const float             target[] = {0.8f, 0.1f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "ce_mismatch: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "ce_mismatch: create");
     net.Init_Weights_Seeded(&net, 0.0f, 4u);
     net.loss_type = LOSS_CROSS_ENTROPY;
@@ -1069,7 +1147,7 @@ static void test_cross_entropy_gradient(void) {
         return;
     }
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
 
     if (!net.Create(&net, &f.wrap)) {
         printf("FAIL ce_grad: network Create\n");
@@ -1164,7 +1242,7 @@ static void test_target_out_of_range(void) {
     g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "target_range: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "target_range: create");
     net.Init_Weights_Seeded(&net, 0.0f, 6u);
 
@@ -1273,7 +1351,7 @@ static void test_prelu_beta_learning(void) {
     f.pages[0].x.ptr[0] = 1.0f;
     f.pages[0].x.ptr[1] = -1.0f;
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap) == true, "prelu: create");
 
     f_vector_t tgt;
@@ -1337,7 +1415,7 @@ static void test_chained_softmax(void) {
     g_mlp_t net;
 
     CHECK(fixture_build(&f, dims, 3, acts, af_lens, 0.01f), "chained_sm: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "chained_sm: create");
     net.Init_Weights_Seeded(&net, 0.0f, 9u);
 
@@ -1381,7 +1459,7 @@ static void test_momentum_update(void) {
         f.pages[k].lr_base  = 0.01f;
     }
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
 
@@ -1440,6 +1518,64 @@ static void test_momentum_update(void) {
     fixture_free(&f);
 }
 
+static void test_plain_sgd_equivalence(void) {
+    const int               dims[]    = {2, 3, 2};
+    const g_act_func_type_t acts[]    = {LINEAR, SOFTMAX};
+    int                     af_lens[] = {1, 2};
+    Fixture                 fv, fn;
+    g_mlp_t                 netv, netn;
+
+    CHECK(fixture_build(&fv, dims, 2, acts, af_lens, 0.01f) == 1, "sgd: fixture velocity");
+    CHECK(fixture_build(&fn, dims, 2, acts, af_lens, 0.01f) == 1, "sgd: fixture plain");
+
+    // Plain SGD variant: momentum 0 with a NULL velocity buffer.
+    for (int k = 0; k < 2; ++k) {
+        fn.pages[k].velocity.ptr = NULL;
+        fn.pages[k].velocity.row = 0;
+        fn.pages[k].velocity.col = 0;
+    }
+
+    fixture_attach(&fv, &netv);
+    fixture_attach(&fn, &netn);
+    CHECK(netv.Create(&netv, &fv.wrap), "sgd: create velocity");
+    CHECK(netn.Create(&netn, &fn.wrap), "sgd: create plain");
+
+    netv.Init_Weights_Seeded(&netv, 0.0f, 77u);
+    netn.Init_Weights_Seeded(&netn, 0.0f, 77u);
+
+    const float in[] = {0.7f, -0.4f};
+    const float tg[] = {0.8f, 0.1f};
+    f_vector_t  tgt  = {(float *)tg, 2};
+    memcpy(fv.pages[0].x.ptr, in, sizeof(in));
+    memcpy(fn.pages[0].x.ptr, in, sizeof(in));
+
+    for (int s = 0; s < 5; ++s) {
+        netv.Step_Forward(&netv);
+        netv.Step_Errors(&netv, &tgt);
+        netv.Step_Adjust(&netv);
+        netv.Step_Backward(&netv);
+
+        netn.Step_Forward(&netn);
+        netn.Step_Errors(&netn, &tgt);
+        netn.Step_Adjust(&netn);
+        netn.Step_Backward(&netn);
+    }
+
+    int same = 1;
+    for (int k = 0; k < 2 && same; ++k) {
+        const int n = fv.pages[k].w.row * fv.pages[k].w.col;
+        if (memcmp(fv.st[k].w, fn.st[k].w, sizeof(float) * (size_t)n) != 0) {
+            same = 0;
+        }
+    }
+    CHECK(same, "sgd: NULL velocity matches velocity path");
+
+    netv.Destroy(&netv);
+    netn.Destroy(&netn);
+    fixture_free(&fv);
+    fixture_free(&fn);
+}
+
 static void test_lr_decay(void) {
     Fixture   f;
     g_mlp_t   net;
@@ -1458,7 +1594,7 @@ static void test_lr_decay(void) {
         f.pages[k].lr_base = 0.01f;
     }
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     net.lr_decay = 0.5f;
     CHECK(net.Create(&net, &f.wrap), "network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
@@ -1507,7 +1643,7 @@ static void test_lr_no_base_preserves_lr(void) {
         return;
     }
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     net.lr_decay = 0.5f;
     CHECK(net.Create(&net, &f.wrap), "no-base lr: network Create");
     net.Init_Weights_Seeded(&net, 0.0f, 42u);
@@ -1546,7 +1682,7 @@ static void test_extreme_learning_rates(void) {
 
     // Large learning rate: must not crash, weights change
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 1.0f), "extreme_lr: fixture large");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "extreme_lr: create large");
     net.Init_Weights_Seeded(&net, 0.0f, 2u);
 
@@ -1598,7 +1734,7 @@ static void test_hot_weight_update(void) {
 
     CHECK(n0 == 9 && n1 == 8 && total == 17, "hot: expected fixture sizes");
 
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "hot: network Create");
 
     float src[17];
@@ -1687,6 +1823,7 @@ static void test_layer_get_set_weights(void) {
     page_fill(&page, &s, 0, fan_in, fan_out, TANH, 1, 0.01f);
 
     g_layer_vtable(&layer);
+    layer_configure(&layer, &page, &s);
     CHECK(layer.Create(&layer, &page, 0), "layer hot: create");
 
     const int count = fan_out * (fan_in + 1);
@@ -1740,39 +1877,60 @@ static void test_velocity_mismatch(void) {
     g_layer_t layer;
     int       fan_in  = 2;
     int       fan_out = 3;
+    int       wlen    = fan_out * (fan_in + 1);
 
     storage_alloc(&s, fan_in, fan_out, 1);
     page_fill(&page, &s, 0, fan_in, fan_out, TANH, 1, 0.01f);
 
     g_layer_vtable(&layer);
-    CHECK(layer.Create(&layer, &page, 0), "vel_mismatch: create");
+    layer_configure(&layer, &page, &s);
 
-    // Corrupt velocity: smaller than expected
-    free(page.velocity.ptr);
-    page.velocity.ptr = alloc_f(fan_out * fan_in); // missing bias column
+    // Velocity shape mismatch: Create must reject before linking.
     page.velocity.row = fan_out;
-    page.velocity.col = fan_in;
+    page.velocity.col = fan_in; // missing bias column
+    CHECK(!layer.Create(&layer, &page, 0), "vel_mismatch: Create rejects bad velocity shape");
+    CHECK(page.af_call == NULL, "vel_mismatch: no stale af_call after rejection");
 
-    layer.Init_Weights(&layer, 0.0f); // should not crash
+    // momentum > 0 with NULL velocity: Create must reject.
+    page.velocity.ptr = NULL;
+    page.velocity.row = 0;
+    page.velocity.col = 0;
+    page.momentum     = 0.9f;
+    CHECK(!layer.Create(&layer, &page, 0), "vel_mismatch: Create rejects momentum>0 without velocity");
 
-    // Step_Backward must not crash even with corrupted velocity
-    f_vector_t tgt = {alloc_f(fan_out), fan_out};
-    tgt.ptr[0]     = 0.5f;
-    tgt.ptr[1]     = 0.3f;
-    tgt.ptr[2]     = 0.2f;
+    // momentum 0 with NULL velocity: accepted (plain SGD path).
+    page.momentum = 0.0f;
+    CHECK(layer.Create(&layer, &page, 0), "vel_mismatch: Create accepts plain SGD");
+    CHECK(page.velocity.ptr == NULL, "vel_mismatch: NULL velocity stays NULL");
 
-    page.x.ptr[0] = 0.5f;
-    page.x.ptr[1] = -0.5f;
+    // A present velocity is zeroed by Create (re-Create requires Destroy first).
+    layer.Destroy(&layer);
+    layer_configure(&layer, &page, &s);
+    page.velocity.ptr = s.velocity;
+    page.velocity.row = fan_out;
+    page.velocity.col = fan_in + 1;
+    page.momentum     = 0.0f;
+    for (int i = 0; i < wlen; ++i) {
+        s.velocity[i] = 0.5f;
+    }
+    CHECK(layer.Create(&layer, &page, 0), "vel_mismatch: recreate with velocity");
+    int nonzero = 0;
+    for (int i = 0; i < wlen; ++i) {
+        if (s.velocity[i] != 0.0f) {
+            nonzero = 1;
+        }
+    }
+    CHECK(!nonzero, "vel_mismatch: Create zeroes caller velocity");
 
-    layer.Step_Forward(&layer);
-    page.de_dy.ptr[0] = tgt.ptr[0] - page.y.ptr[0];
-    page.de_dy.ptr[1] = tgt.ptr[1] - page.y.ptr[1];
-    page.de_dy.ptr[2] = tgt.ptr[2] - page.y.ptr[2];
-    layer.Step_Errors(&layer, NULL); // last layer: seed from target
-    layer.Step_Adjust(&layer);
-    layer.Step_Backward(&layer); // must not crash
+    // Destroy/re-create with NULL velocity for the plain SGD path.
+    layer.Destroy(&layer);
+    layer_configure(&layer, &page, &s);
+    page.velocity.ptr = NULL;
+    page.velocity.row = 0;
+    page.velocity.col = 0;
+    page.momentum     = 0.0f;
+    CHECK(layer.Create(&layer, &page, 0), "vel_mismatch: recreate plain SGD");
 
-    free(tgt.ptr);
     layer.Destroy(&layer);
     storage_free(&s);
 }
@@ -1785,7 +1943,7 @@ static void test_nan_inf_propagation(void) {
     const float             target[] = {0.5f};
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "nan_inf: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "nan_inf: create");
     net.Init_Weights_Seeded(&net, 0.0f, 5u);
 
@@ -1828,7 +1986,7 @@ static void test_minimal_network(void) {
     g_mlp_t net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "minimal: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "minimal: create");
     net.Init_Weights_Seeded(&net, 0.0f, 7u);
 
@@ -1856,7 +2014,7 @@ static void test_out_of_order_steps(void) {
     float                   before[64];
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f), "order2: fixture");
-    g_mlp_vtable(&net);
+    fixture_attach(&f, &net);
     CHECK(net.Create(&net, &f.wrap), "order2: create");
     net.Init_Weights_Seeded(&net, 0.0f, 11u);
     memcpy(f.pages[0].x.ptr, inputs, sizeof(inputs));
@@ -1905,10 +2063,25 @@ static void test_momentum_validation(void) {
     CHECK(fixture_build(&f, dims, 1, acts, NULL, 0.01f), "momentum: fixture");
 
     f.pages[0].momentum = 0.0f;
-    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0 accepted");
+    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0 accepted with velocity");
 
     f.pages[0].momentum = 0.9f;
-    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0.9 accepted");
+    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0.9 accepted with velocity");
+
+    // momentum > 0 requires a caller-owned velocity buffer
+    f.pages[0].velocity.ptr = NULL;
+    f.pages[0].velocity.row = 0;
+    f.pages[0].velocity.col = 0;
+    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: 0.9 without velocity rejected");
+
+    // momentum 0 allows NULL velocity (plain SGD path)
+    f.pages[0].momentum = 0.0f;
+    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0 without velocity accepted");
+
+    // restore velocity for the remaining invalid-momentum cases
+    f.pages[0].velocity.ptr = f.st[0].velocity;
+    f.pages[0].velocity.row = 3;
+    f.pages[0].velocity.col = 3;
 
     f.pages[0].momentum = -0.1f;
     CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: negative rejected");
@@ -1931,6 +2104,7 @@ static void test_softmax_args_len_preserved(void) {
 
     CHECK(fixture_build(&f, dims, 1, acts, af_lens, 0.01f), "softmax len: fixture");
     g_layer_vtable(&layer);
+    fixture_layer_configure(&layer, &f, 0);
     CHECK(layer.Create(&layer, &f.pages[0], 0), "softmax len: create");
 
     f.pages[0].x.ptr[0] = 0.5f;
@@ -1992,6 +2166,7 @@ int main(void) {
 
     // Momentum / Learning Rate Scheduling
     test_momentum_update();
+    test_plain_sgd_equivalence();
     test_lr_decay();
     test_lr_no_base_preserves_lr();
     test_extreme_learning_rates();

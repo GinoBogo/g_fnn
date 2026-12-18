@@ -12,6 +12,7 @@
 #include <limits.h> // INT_MAX
 #include <math.h>   // isfinite
 #include <stddef.h> // NULL
+#include <stdint.h> // uintptr_t
 #include <string.h> // memcpy
 
 // -----------------------------------------------------------------------------
@@ -334,11 +335,122 @@ static bool _all_finite(const float *src, int count) {
     return rvalue;
 }
 
+/**
+ * @brief Return the byte length of a float buffer.
+ *
+ * @param[in] len Number of floats (may be zero).
+ * @return @p len * sizeof(float), or 0 when @p len <= 0.
+ */
+static size_t _float_bytes(size_t len) {
+    return (len > 0) ? (len * sizeof(float)) : 0;
+}
+
+/**
+ * @brief Check whether two byte ranges overlap.
+ *
+ * @param[in] a     First range (may be NULL).
+ * @param[in] a_len First range length in bytes.
+ * @param[in] b     Second range (may be NULL).
+ * @param[in] b_len Second range length in bytes.
+ * @return true if both ranges are non-empty and their address ranges overlap.
+ */
+static bool _ranges_overlap(const void *a, size_t a_len, const void *b, size_t b_len) {
+    bool rvalue = (a != NULL) && (b != NULL) && (a_len > 0) && (b_len > 0);
+
+    if (rvalue) {
+        const uintptr_t a0 = (uintptr_t)a;
+        const uintptr_t a1 = a0 + a_len;
+        const uintptr_t b0 = (uintptr_t)b;
+        const uintptr_t b1 = b0 + b_len;
+
+        rvalue = (a0 < b1) && (b0 < a1);
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Check whether a buffer range overlaps any page float buffer.
+ *
+ * @param[in] ptr     Buffer to test (may be NULL).
+ * @param[in] n_bytes Buffer length in bytes (may be 0).
+ * @param[in] page    Page whose buffers must not alias @p ptr.
+ * @return true if @p ptr overlaps any non-NULL page buffer.
+ */
+static bool _page_bytes_overlap(const void *ptr, size_t n_bytes, const g_page_t *page) {
+    bool rvalue = (ptr != NULL) && (n_bytes > 0);
+
+    if (!rvalue) {
+        return false;
+    }
+
+    rvalue = _ranges_overlap(ptr, n_bytes, page->x.ptr, _float_bytes((size_t)page->x.len)) ||               //
+             _ranges_overlap(ptr, n_bytes, page->w.ptr, _float_bytes((size_t)page->w.row * page->w.col)) || //
+             _ranges_overlap(ptr, n_bytes, page->z.ptr, _float_bytes((size_t)page->z.len)) ||               //
+             _ranges_overlap(ptr, n_bytes, page->y.ptr, _float_bytes((size_t)page->y.len)) ||               //
+             _ranges_overlap(ptr, n_bytes, page->dy_dz.ptr, _float_bytes((size_t)page->dy_dz.len)) ||       //
+             _ranges_overlap(ptr, n_bytes, page->de_dy.ptr, _float_bytes((size_t)page->de_dy.len)) ||       //
+             _ranges_overlap(ptr,
+                             n_bytes,
+                             page->velocity.ptr,                                               //
+                             _float_bytes((size_t)page->velocity.row * page->velocity.col)) || //
+             _ranges_overlap(ptr, n_bytes, page->af_args.ptr, _float_bytes((size_t)page->af_args.len));
+
+    return rvalue;
+}
+
+/**
+ * @brief Validate the caller-owned dense resources for a page array.
+ *
+ * @param[in] res   Dense resources to validate (may be NULL).
+ * @param[in] pages Dense head pages.
+ * @return true if and only if the resources are usable for @p pages.
+ */
+static bool _dense_resources_valid(const g_mlp_resources_t *res, const g_pages_t *pages) {
+    bool rvalue = (res != NULL) && (pages != NULL) && (pages->ptr != NULL) && (pages->len > 0);
+
+    if (rvalue) {
+        rvalue = (res->layers != NULL) && (res->neurons != NULL) && (res->layers_len == pages->len);
+    }
+
+    if (rvalue) {
+        const size_t layer_bytes = (size_t)res->layers_len * sizeof(g_layer_t);
+
+        for (int k = 0; k < res->layers_len; ++k) {
+            const g_neurons_t *neurons = &res->neurons[k];
+            const g_page_t    *page    = &pages->ptr[k];
+
+            if (_page_bytes_overlap(res->layers, layer_bytes, page)) {
+                rvalue = false;
+                break;
+            }
+
+            if ((neurons == NULL) || (neurons->ptr == NULL) || (neurons->len != page->y.len)) {
+                rvalue = false;
+                break;
+            }
+
+            if (_page_bytes_overlap(neurons->ptr, (size_t)neurons->len * sizeof(g_neuron_t), page)) {
+                rvalue = false;
+                break;
+            }
+        }
+    }
+
+    return rvalue;
+}
+
 // -----------------------------------------------------------------------------
 // SECTION: public API
 
 /**
- * @brief Validate the chain and create the dense head.
+ * @brief Validate the chain, dense resources and create the dense head.
+ *
+ * Validates the stage/page chain and the caller-owned dense resources before
+ * releasing any previous safe configuration, so an invalid re-Create leaves a
+ * valid runner intact. It then copies dense_resources into the embedded MLP's
+ * resources and creates the dense head. The dense layer/neuron arrays and
+ * velocity are never allocated or freed here.
  *
  * @param[in,out] self         Runner to create.
  * @param[in]     stages       Caller-owned, already-created stage array.
@@ -347,14 +459,11 @@ static bool _all_finite(const float *src, int count) {
  * @return true on success; false if validation or dense creation fails.
  */
 static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
-    bool rvalue = (self != NULL);
+    bool rvalue   = (self != NULL);
+    bool released = false;
 
     if (rvalue) {
         rvalue = (stages != NULL) && (stages_len > 0) && (pages != NULL);
-    }
-
-    if (rvalue && self->_is_safe) {
-        self->Destroy(self); // re-Create: release previous dense configuration
     }
 
     if (rvalue) {
@@ -362,7 +471,17 @@ static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, 
     }
 
     if (rvalue) {
-        rvalue = self->dense.Create(&self->dense, pages);
+        rvalue = _dense_resources_valid(&self->dense_resources, pages);
+    }
+
+    if (rvalue && self->_is_safe) {
+        self->Destroy(self); // re-Create: release previous dense configuration
+        released = true;
+    }
+
+    if (rvalue) {
+        self->dense.resources = self->dense_resources;
+        rvalue                = self->dense.Create(&self->dense, pages);
     }
 
     if (rvalue) {
@@ -373,7 +492,7 @@ static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, 
         self->_fwd_done  = false;
         self->_err_done  = false;
         self->_adj_done  = false;
-    } else if (self != NULL) {
+    } else if (released) {
         self->Destroy(self);
     }
 
@@ -381,8 +500,11 @@ static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, 
 }
 
 /**
- * @brief Destroy the dense head and reset the runner.
+ * @brief Destroy the dense head and reset the runner without freeing caller memory.
  *
+ * Calls the dense MLP Destroy (which resets its layers but does not free the
+ * caller-owned layer/neuron arrays or velocity). dense_resources is preserved
+ * (caller-owned configuration; re-supply it via g_cnn_vtable if re-linking).
  * Stage objects remain caller-owned and are not destroyed here. Idempotent.
  *
  * @param[in,out] self  Runner to destroy. NULL is tolerated (no-op).
@@ -597,6 +719,12 @@ void g_cnn_vtable(g_cnn_t *self) {
     if (self != NULL) {
         _unsafe_reset(self);
         g_mlp_vtable(&self->dense);
+
+        // vtable re-links: dense_resources is caller-owned configuration and
+        // must be re-supplied after re-linking (Destroy preserves it).
+        self->dense_resources.layers     = NULL;
+        self->dense_resources.neurons    = NULL;
+        self->dense_resources.layers_len = 0;
 
         self->Create              = Create;
         self->Destroy             = Destroy;

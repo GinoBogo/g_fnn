@@ -795,7 +795,12 @@ typedef struct HybridFixture {
     int   *pool_argmax;
     float *p0_w, *p0_z, *p0_y, *p0_dydz, *p0_dedy, *p0_af;
     float *p1_w, *p1_z, *p1_y, *p1_dydz, *p1_dedy, *p1_af;
-    float  target[2];
+    // caller-owned dense head resources (layers/neurons/velocity)
+    g_layer_t   *dense_layers;
+    g_neurons_t *dense_neurons;
+    g_neuron_t  *dense_neurons0, *dense_neurons1;
+    float       *dense_vel0, *dense_vel1;
+    float        target[2];
 } HybridFixture;
 
 static bool hybrid_fixture_create(HybridFixture *f) {
@@ -823,6 +828,14 @@ static bool hybrid_fixture_create(HybridFixture *f) {
     f->p1_dydz     = alloc_f(2);
     f->p1_dedy     = alloc_f(2);
     f->p1_af       = alloc_f(1);
+
+    // caller-owned dense head resources
+    f->dense_layers   = calloc(2, sizeof(g_layer_t));
+    f->dense_neurons  = calloc(2, sizeof(g_neurons_t));
+    f->dense_neurons0 = calloc(3, sizeof(g_neuron_t));
+    f->dense_neurons1 = calloc(2, sizeof(g_neuron_t));
+    f->dense_vel0     = alloc_f(27); // 3x9
+    f->dense_vel1     = alloc_f(8);  // 2x4
 
     g_conv_vtable(&f->conv);
     f->conv.l_id        = 0;
@@ -914,13 +927,30 @@ static bool hybrid_fixture_create(HybridFixture *f) {
     f->pages_wrap.ptr = f->pages;
     f->pages_wrap.len = 2;
 
+    // caller-owned dense velocity buffers (zeroed by alloc_f)
+    f->pages[0].velocity.ptr = f->dense_vel0;
+    f->pages[0].velocity.row = 3;
+    f->pages[0].velocity.col = 9;
+    f->pages[1].velocity.ptr = f->dense_vel1;
+    f->pages[1].velocity.row = 2;
+    f->pages[1].velocity.col = 4;
+
+    // dense neuron descriptors
+    f->dense_neurons[0].ptr = f->dense_neurons0;
+    f->dense_neurons[0].len = 3;
+    f->dense_neurons[1].ptr = f->dense_neurons1;
+    f->dense_neurons[1].len = 2;
+
     f->stages[0].kind   = G_CNN_CONV;
     f->stages[0].u.conv = &f->conv;
     f->stages[1].kind   = G_CNN_POOL;
     f->stages[1].u.pool = &f->pool;
 
     g_cnn_vtable(&f->cnn);
-    ok = f->cnn.Create(&f->cnn, f->stages, 2, &f->pages_wrap) && ok;
+    f->cnn.dense_resources.layers     = f->dense_layers;
+    f->cnn.dense_resources.neurons    = f->dense_neurons;
+    f->cnn.dense_resources.layers_len = 2;
+    ok                                = f->cnn.Create(&f->cnn, f->stages, 2, &f->pages_wrap) && ok;
 
     return ok;
 }
@@ -958,6 +988,14 @@ static void hybrid_fixture_free(HybridFixture *f) {
     free(f->p1_dydz);
     free(f->p1_dedy);
     free(f->p1_af);
+
+    // caller-owned dense resources (freed by the test, not the library)
+    free(f->dense_layers);
+    free(f->dense_neurons);
+    free(f->dense_neurons0);
+    free(f->dense_neurons1);
+    free(f->dense_vel0);
+    free(f->dense_vel1);
 }
 
 static float hybrid_loss(HybridFixture *f) {
@@ -1121,6 +1159,28 @@ static void test_hybrid_model(void) {
         f.pool.de_dx.ptr = saved;
     }
 
+    hybrid_fixture_free(&f);
+}
+
+static void test_cnn_dense_resources_validation(void) {
+    HybridFixture f;
+
+    CHECK(hybrid_fixture_create(&f), "cnn res: fixture");
+
+    // Corrupt the dense neuron descriptors (length mismatch) and re-Create:
+    // must be rejected before releasing the existing safe runner.
+    g_neurons_t bad_neurons[2] = {f.dense_neurons[0], f.dense_neurons[1]};
+    bad_neurons[1].len         = 3; // page 1 has 2 outputs
+
+    f.cnn.dense_resources.neurons = bad_neurons;
+    CHECK(!f.cnn.Create(&f.cnn, f.stages, 2, &f.pages_wrap), "cnn res: invalid dense resources rejected");
+    CHECK(f.cnn._is_safe, "cnn res: old runner intact after invalid re-Create");
+
+    // Restore valid resources and re-Create successfully.
+    f.cnn.dense_resources.neurons = f.dense_neurons;
+    CHECK(f.cnn.Create(&f.cnn, f.stages, 2, &f.pages_wrap), "cnn res: recreate with valid resources");
+
+    f.cnn.Destroy(&f.cnn);
     hybrid_fixture_free(&f);
 }
 
@@ -1425,6 +1485,7 @@ int main(void) {
     test_pool_gradient();
     test_pool_validation();
     test_hybrid_model();
+    test_cnn_dense_resources_validation();
     test_conv_momentum();
     test_conv_momentum_validation();
     test_cnn_conv_lr_schedule();

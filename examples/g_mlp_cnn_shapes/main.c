@@ -44,7 +44,7 @@ typedef enum {
 
 char *cnn_weights_cfg = "cnn_weights.cfg";
 char *cnn_dataset_set = "cnn_dataset.set1";
-char *cnn_outputs_set = "cnn_output.set1";
+char *cnn_outputs_set = "cnn_outputs.set1";
 char *cnn_weights_out = "cnn_weights.out";
 char *cnn_outputs_out = "cnn_outputs.out";
 

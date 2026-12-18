@@ -22,7 +22,7 @@ HEADER_H = """
 #ifndef MLP_LAYOUT_H
 #define MLP_LAYOUT_H
 
-#include <g_page.h>
+#include <g_mlp.h>
 
 #define SIZEOF(x) ((int)(sizeof(x) / sizeof(x[0])))
 
@@ -30,10 +30,13 @@ HEADER_H = """
 extern "C" {{
 #endif
 
-extern g_page_t page[{n_pages}];
-extern float    OUT_YT[{out_size}];
+extern g_page_t    page[{n_pages}];
+extern g_layer_t   mlp_layers[{n_resources}];
+extern g_neurons_t mlp_neurons[{n_resources}];
+extern float       OUT_YT[{out_size}];
 
 g_pages_t mlp_layout_to_pages(void);
+void      mlp_layout_configure(g_mlp_t *net);
 
 #ifdef __cplusplus
 }}
@@ -60,9 +63,23 @@ HEADER_C = """
 g_page_t page[{n_pages}];
 
 g_pages_t mlp_layout_to_pages(void) {{
+{neuron_init}
 {body}
 
     return (g_pages_t){{.ptr = page, .len = SIZEOF(page)}};
+}}
+
+/**
+ * @brief Bind the layout's caller-owned resources to an MLP.
+ *
+ * Calls g_mlp_vtable() and points resources at mlp_layers/mlp_neurons.
+ * Call before Create(); re-call after Destroy() before re-Create().
+ */
+void mlp_layout_configure(g_mlp_t *net) {{
+    g_mlp_vtable(net);
+    net->resources.layers     = mlp_layers;
+    net->resources.neurons    = mlp_neurons;
+    net->resources.layers_len = SIZEOF(mlp_layers);
 }}
 
 // -----------------------------------------------------------------------------
@@ -207,12 +224,21 @@ def generate_data_arrays(layers, activations, learning_rates):
                     ("float", f"{lname}_dE_dY[{layers[i]}]", "= {0.0f};"),  # vector
                     ("float", f"{lname}_LR", f"= {lr}f;"),
                     ("g_act_func_type_t", f"{lname}_AF_TYPE", f"= {act};"),
-                    (
+(
                         "float",
                         f"{lname}_AF_ARGS[{af_args_len}]",
                         f"= {af_args_init};",
                     ),  # vector
                 ]
+            )
+            # caller-owned neurons and momentum buffer (same shape as W)
+            block.append(("g_neuron_t", f"{lname}_NEURONS[{layers[i]}]", "= {0};"))
+            block.append(
+                (
+                    "float",
+                    f"{lname}_V[{layers[i]}][{layers[i - 1] + 1}]",
+                    "= {{0.0f}};",
+                )
             )
         # Alignment
         max_type = max(len(t) for t, n, v in block)
@@ -220,9 +246,15 @@ def generate_data_arrays(layers, activations, learning_rates):
         for t, n, v in block:
             lines.append(f"{t.ljust(max_type)} {n.ljust(max_name)} {v}")
         lines.append("")  # Blank line between layers
+    # Caller-owned MLP resources (layers + neuron descriptors)
+    lines.append("// Caller-owned MLP resources (bound before Create)")
+    lines.append(f"g_layer_t mlp_layers[{n_layers - 1}] = {{0}};")
+    lines.append(f"g_neurons_t mlp_neurons[{n_layers - 1}] = {{0}};")
+    lines.append("")
+
     # Target output (for last layer)
     lines.append(f"// layer {n_layers - 1}: actual outputs (Y target)")
-    lines.append(f"float OUT_YT[{layers[-1]}] = {{0.0f}};\n")  # vector
+    lines.append(f"float OUT_YT[{layers[-1]}] = {{0.0f}};\n")
     return "\n".join(lines)
 
 
@@ -254,6 +286,9 @@ def generate_linking_body(layers):
             ("dy_dz.len", f"SIZEOF({lname}_dY_dZ)"),
             ("de_dy.ptr", f"{lname}_dE_dY"),
             ("de_dy.len", f"SIZEOF({lname}_dE_dY)"),
+            ("velocity.ptr", f"(float *){lname}_V"),
+            ("velocity.row", f"SIZEOF({lname}_V)"),
+            ("velocity.col", f"SIZEOF({lname}_V[0])"),
             ("lr", f"{lname}_LR"),
             ("lr_base", f"{lname}_LR"),
             ("af_type", f"{lname}_AF_TYPE"),
@@ -265,6 +300,17 @@ def generate_linking_body(layers):
         max_field = max(len(a[0]) for a in assigns)
         for field, value in assigns:
             lines.append(f"    page[{idx}].{field.ljust(max_field)} = {value};")
+    return "\n".join(lines)
+
+
+def generate_neuron_init(layers):
+    n_layers = len(layers)
+    lines = []
+    for i in range(1, n_layers):
+        lname = f"L{i:02d}"
+        k = i - 1
+        lines.append(f"    mlp_neurons[{k}].ptr = {lname}_NEURONS;")
+        lines.append(f"    mlp_neurons[{k}].len = SIZEOF({lname}_NEURONS);")
     return "\n".join(lines)
 
 
@@ -329,7 +375,14 @@ def main():
 
     # --- Generate header file ---
     with open(os.path.join(args.output_dir, "mlp_layout.h"), "w") as f:
-        f.write(HEADER_H.format(date=date, n_pages=n_pages, out_size=layers[-1]))
+        f.write(
+            HEADER_H.format(
+                date=date,
+                n_pages=n_pages,
+                n_resources=n_layers - 1,
+                out_size=layers[-1],
+            )
+        )
 
     print("Header file 'mlp_layout.h' generated successfully.")
 
@@ -352,10 +405,15 @@ def main():
     # --- Generate source file ---
     data_arrays = generate_data_arrays(layers, activations, learning_rates)
     linking_body = generate_linking_body(layers)
+    neuron_init = generate_neuron_init(layers)
     with open(os.path.join(args.output_dir, "mlp_layout.c"), "w") as f:
         f.write(
             HEADER_C.format(
-                date=date, data_arrays=data_arrays, n_pages=n_pages, body=linking_body
+                date=date,
+                data_arrays=data_arrays,
+                n_pages=n_pages,
+                body=linking_body,
+                neuron_init=neuron_init,
             )
         )
     print("Source file 'mlp_layout.c' generated successfully.")

@@ -12,7 +12,7 @@
 
 #include <assert.h> // assert
 #include <math.h>   // expf, tanhf
-#include <stdlib.h> // NULL
+#include <stddef.h> // NULL
 
 // -----------------------------------------------------------------------------
 // SECTION: local helpers

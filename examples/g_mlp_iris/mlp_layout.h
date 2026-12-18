@@ -10,7 +10,7 @@
 #ifndef MLP_LAYOUT_H
 #define MLP_LAYOUT_H
 
-#include <g_page.h>
+#include <g_mlp.h>
 
 #define SIZEOF(x) ((int)(sizeof(x) / sizeof(x[0])))
 
@@ -18,10 +18,13 @@
 extern "C" {
 #endif
 
-extern g_page_t page[2];
-extern float    OUT_YT[3];
+extern g_page_t    page[2];
+extern g_layer_t   mlp_layers[2];
+extern g_neurons_t mlp_neurons[2];
+extern float       OUT_YT[3];
 
 g_pages_t mlp_layout_to_pages(void);
+void      mlp_layout_configure(g_mlp_t *net);
 
 #ifdef __cplusplus
 }

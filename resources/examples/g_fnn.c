@@ -1,7 +1,6 @@
 #include <math.h>   // expf, sqrtf
-#include <stdio.h>  // NULL
 #include <stdlib.h> // RAND_MAX, calloc, free, malloc, rand, srand
-#include <time.h>   // time
+#include <time.h>   // NULL, time
 
 extern void load_network_inputs(float **x, int neurons);
 extern void load_actual_outputs(float *actual_y, int neurons);

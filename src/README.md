@@ -8,10 +8,11 @@ It also targets space-grade MCUs for satellite applications, where a single
 core around 300 MHz is typical equipment. A long-term goal is to support
 large language models (LLMs) on such hardware.
 
-**Explicit memory ownership.** Every float buffer is caller-owned and passed
-in directly, and the library works on it in place. It never allocates,
-resizes, or copies your data behind your back; the only allocations are small
-fixed bookkeeping arrays created once during `Create()`. This makes memory use predictable and
+**Explicit memory ownership.** Every float buffer — page data, layer/neuron
+arrays, and momentum velocity — is caller-owned and passed in directly, and
+the library works on it in place. It never allocates, resizes, copies your
+data behind your back, or frees it; all resources must be configured before
+`Create()`. This makes memory use predictable and
 bounded, which is a hard requirement for embedded and satellite systems with
 tight resource budgets.
 

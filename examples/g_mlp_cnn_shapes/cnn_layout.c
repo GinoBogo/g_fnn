@@ -49,14 +49,16 @@ static float GRAD_3[32]       = {0.0f};
 // Dense (FNN) layers
 
 // Dense layer 0: hidden layer
-static float                   D0_W[16][33]  = {{0.0f}};
-static float                   D0_Z[16]      = {0.0f};
-static float                   D0_Y[16]      = {0.0f};
-static float                   D0_dY_dZ[16]  = {0.0f};
-static float                   D0_dE_dY[16]  = {0.0f};
-static float                   D0_AF_ARGS[1] = {0.0f};
-static float                   D0_LR         = 0.005f;
-static const g_act_func_type_t D0_AF_TYPE    = GELU;
+static float                   D0_W[16][33]   = {{0.0f}};
+static float                   D0_Z[16]       = {0.0f};
+static float                   D0_Y[16]       = {0.0f};
+static float                   D0_dY_dZ[16]   = {0.0f};
+static float                   D0_dE_dY[16]   = {0.0f};
+static float                   D0_AF_ARGS[1]  = {0.0f};
+static float                   D0_LR          = 0.005f;
+static const g_act_func_type_t D0_AF_TYPE     = GELU;
+static g_neuron_t              D0_NEURONS[16] = {0};
+static float                   D0_V[16][33]   = {{0.0f}};
 
 // Dense layer 1: output layer
 static float                   D1_W[3][17]   = {{0.0f}};
@@ -67,6 +69,12 @@ static float                   D1_dE_dY[3]   = {0.0f};
 static float                   D1_AF_ARGS[2] = {0.0f, 0.0f};
 static float                   D1_LR         = 0.01f;
 static const g_act_func_type_t D1_AF_TYPE    = SOFTMAX;
+static g_neuron_t              D1_NEURONS[3] = {0};
+static float                   D1_V[3][17]   = {{0.0f}};
+
+// Caller-owned dense resources (layers + neuron descriptors)
+static g_layer_t   DENSE_LAYERS[2]  = {0};
+static g_neurons_t DENSE_NEURONS[2] = {0};
 
 // actual outputs (Y target)
 static float OUT_YT[3] = {0.0f};
@@ -190,60 +198,73 @@ bool cnn_layout_init(cnn_layout_t *layout) {
 
     // Dense layer 0
     g_page_reset(&PAGE[0]);
-    PAGE[0].l_id        = 0;
-    PAGE[0].x.ptr       = POOL2_Y;
-    PAGE[0].x.len       = SIZEOF(POOL2_Y);
-    PAGE[0].w.ptr       = (float *)D0_W;
-    PAGE[0].w.row       = SIZEOF(D0_W);
-    PAGE[0].w.col       = SIZEOF(D0_W[0]);
-    PAGE[0].z.ptr       = D0_Z;
-    PAGE[0].z.len       = SIZEOF(D0_Z);
-    PAGE[0].y.ptr       = D0_Y;
-    PAGE[0].y.len       = SIZEOF(D0_Y);
-    PAGE[0].dy_dz.ptr   = D0_dY_dZ;
-    PAGE[0].dy_dz.len   = SIZEOF(D0_dY_dZ);
-    PAGE[0].de_dy.ptr   = D0_dE_dY;
-    PAGE[0].de_dy.len   = SIZEOF(D0_dE_dY);
-    PAGE[0].lr          = D0_LR;
-    PAGE[0].lr_base     = D0_LR;
-    PAGE[0].mse         = 0.0f;
-    PAGE[0].af_type     = D0_AF_TYPE;
-    PAGE[0].af_args.ptr = D0_AF_ARGS;
-    PAGE[0].af_args.len = SIZEOF(D0_AF_ARGS);
+    PAGE[0].l_id         = 0;
+    PAGE[0].x.ptr        = POOL2_Y;
+    PAGE[0].x.len        = SIZEOF(POOL2_Y);
+    PAGE[0].w.ptr        = (float *)D0_W;
+    PAGE[0].w.row        = SIZEOF(D0_W);
+    PAGE[0].w.col        = SIZEOF(D0_W[0]);
+    PAGE[0].z.ptr        = D0_Z;
+    PAGE[0].z.len        = SIZEOF(D0_Z);
+    PAGE[0].y.ptr        = D0_Y;
+    PAGE[0].y.len        = SIZEOF(D0_Y);
+    PAGE[0].dy_dz.ptr    = D0_dY_dZ;
+    PAGE[0].dy_dz.len    = SIZEOF(D0_dY_dZ);
+    PAGE[0].de_dy.ptr    = D0_dE_dY;
+    PAGE[0].de_dy.len    = SIZEOF(D0_dE_dY);
+    PAGE[0].lr           = D0_LR;
+    PAGE[0].lr_base      = D0_LR;
+    PAGE[0].mse          = 0.0f;
+    PAGE[0].af_type      = D0_AF_TYPE;
+    PAGE[0].af_args.ptr  = D0_AF_ARGS;
+    PAGE[0].af_args.len  = SIZEOF(D0_AF_ARGS);
+    PAGE[0].velocity.ptr = (float *)D0_V;
+    PAGE[0].velocity.row = SIZEOF(D0_V);
+    PAGE[0].velocity.col = SIZEOF(D0_V[0]);
 
     // Dense layer 1
     g_page_reset(&PAGE[1]);
-    PAGE[1].l_id        = 1;
-    PAGE[1].x.ptr       = D0_Y;
-    PAGE[1].x.len       = SIZEOF(D0_Y);
-    PAGE[1].w.ptr       = (float *)D1_W;
-    PAGE[1].w.row       = SIZEOF(D1_W);
-    PAGE[1].w.col       = SIZEOF(D1_W[0]);
-    PAGE[1].z.ptr       = D1_Z;
-    PAGE[1].z.len       = SIZEOF(D1_Z);
-    PAGE[1].y.ptr       = D1_Y;
-    PAGE[1].y.len       = SIZEOF(D1_Y);
-    PAGE[1].dy_dz.ptr   = D1_dY_dZ;
-    PAGE[1].dy_dz.len   = SIZEOF(D1_dY_dZ);
-    PAGE[1].de_dy.ptr   = D1_dE_dY;
-    PAGE[1].de_dy.len   = SIZEOF(D1_dE_dY);
-    PAGE[1].lr          = D1_LR;
-    PAGE[1].lr_base     = D1_LR;
-    PAGE[1].mse         = 0.0f;
-    PAGE[1].af_type     = D1_AF_TYPE;
-    PAGE[1].af_args.ptr = D1_AF_ARGS;
-    PAGE[1].af_args.len = SIZEOF(D1_AF_ARGS);
+    PAGE[1].l_id         = 1;
+    PAGE[1].x.ptr        = D0_Y;
+    PAGE[1].x.len        = SIZEOF(D0_Y);
+    PAGE[1].w.ptr        = (float *)D1_W;
+    PAGE[1].w.row        = SIZEOF(D1_W);
+    PAGE[1].w.col        = SIZEOF(D1_W[0]);
+    PAGE[1].z.ptr        = D1_Z;
+    PAGE[1].z.len        = SIZEOF(D1_Z);
+    PAGE[1].y.ptr        = D1_Y;
+    PAGE[1].y.len        = SIZEOF(D1_Y);
+    PAGE[1].dy_dz.ptr    = D1_dY_dZ;
+    PAGE[1].dy_dz.len    = SIZEOF(D1_dY_dZ);
+    PAGE[1].de_dy.ptr    = D1_dE_dY;
+    PAGE[1].de_dy.len    = SIZEOF(D1_dE_dY);
+    PAGE[1].lr           = D1_LR;
+    PAGE[1].lr_base      = D1_LR;
+    PAGE[1].mse          = 0.0f;
+    PAGE[1].af_type      = D1_AF_TYPE;
+    PAGE[1].af_args.ptr  = D1_AF_ARGS;
+    PAGE[1].af_args.len  = SIZEOF(D1_AF_ARGS);
+    PAGE[1].velocity.ptr = (float *)D1_V;
+    PAGE[1].velocity.row = SIZEOF(D1_V);
+    PAGE[1].velocity.col = SIZEOF(D1_V[0]);
 
     layout->pages  = (g_pages_t){PAGE, 2};
     layout->input  = (f_vector_t){INPUT_X, SIZEOF(INPUT_X)};
     layout->target = (f_vector_t){OUT_YT, SIZEOF(OUT_YT)};
 
-    layout->stages[0] = (g_cnn_stage_t){G_CNN_CONV, {.conv = &layout->conv[0]}};
-    layout->stages[1] = (g_cnn_stage_t){G_CNN_POOL, {.pool = &POOL1}};
-    layout->stages[2] = (g_cnn_stage_t){G_CNN_CONV, {.conv = &layout->conv[1]}};
-    layout->stages[3] = (g_cnn_stage_t){G_CNN_POOL, {.pool = &POOL2}};
+    layout->stages[0]    = (g_cnn_stage_t){G_CNN_CONV, {.conv = &layout->conv[0]}};
+    layout->stages[1]    = (g_cnn_stage_t){G_CNN_POOL, {.pool = &POOL1}};
+    layout->stages[2]    = (g_cnn_stage_t){G_CNN_CONV, {.conv = &layout->conv[1]}};
+    layout->stages[3]    = (g_cnn_stage_t){G_CNN_POOL, {.pool = &POOL2}};
+    DENSE_NEURONS[0].ptr = D0_NEURONS;
+    DENSE_NEURONS[0].len = SIZEOF(D0_NEURONS);
+    DENSE_NEURONS[1].ptr = D1_NEURONS;
+    DENSE_NEURONS[1].len = SIZEOF(D1_NEURONS);
 
     g_cnn_vtable(&layout->cnn);
+    layout->cnn.dense_resources.layers     = DENSE_LAYERS;
+    layout->cnn.dense_resources.neurons    = DENSE_NEURONS;
+    layout->cnn.dense_resources.layers_len = 2;
     if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {
         cnn_layout_destroy(layout);
         return false;
