@@ -1,6 +1,6 @@
-# g_fnn — Neural Network Library in C
+# g_nnet — Neural Network Library in C
 
-`g_fnn` is a small C library for building and training neural networks.
+`g_nnet` is a small C library for building and training neural networks.
 It has no external dependencies and runs entirely on the CPU. It is designed
 for low-resource hardware — CPUs and microcontrollers (MCUs) with limited
 clock speed, few cores, and little memory — rather than high-end machines.
