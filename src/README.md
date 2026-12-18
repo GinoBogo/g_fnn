@@ -222,7 +222,7 @@ the implementation.
 
 ## Basic usage flow
 
-1. **Link** — call the module's `*_link()` function once to wire its function
+1. **Bind** — call the module's `*_bind()` function once to bind its function
    pointers.
 2. **Set up** — fill in the struct configuration and point its buffers at
    your own float arrays.

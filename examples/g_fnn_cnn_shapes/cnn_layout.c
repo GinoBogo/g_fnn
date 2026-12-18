@@ -87,10 +87,10 @@ bool cnn_layout_init(cnn_layout_t *layout) {
     layout->conv_len   = 2;
     layout->stages_len = 4;
 
-    g_conv_link(&layout->conv[0]);
-    g_conv_link(&layout->conv[1]);
-    g_pool_link(&POOL1);
-    g_pool_link(&POOL2);
+    g_conv_bind(&layout->conv[0]);
+    g_conv_bind(&layout->conv[1]);
+    g_pool_bind(&POOL1);
+    g_pool_bind(&POOL2);
 
     // CONV1: 1x8x8 -> 4x8x8
     layout->conv[0].l_id        = 0;
@@ -239,7 +239,7 @@ bool cnn_layout_init(cnn_layout_t *layout) {
     layout->stages[2] = (g_cnn_stage_t){G_CNN_CONV, {.conv = &layout->conv[1]}};
     layout->stages[3] = (g_cnn_stage_t){G_CNN_POOL, {.pool = &POOL2}};
 
-    g_cnn_link(&layout->cnn);
+    g_cnn_bind(&layout->cnn);
     if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {
         cnn_layout_destroy(layout);
         return false;

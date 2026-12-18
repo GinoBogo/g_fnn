@@ -575,14 +575,14 @@ static void Step_Backward(struct g_cnn_t *self) {
 }
 
 /**
- * @brief Wire a CNN runner object's function pointers and reset its state.
+ * @brief Bind a CNN runner object's function pointers and reset its state.
  *
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
  */
-void g_cnn_link(g_cnn_t *self) {
+void g_cnn_bind(g_cnn_t *self) {
     if (self != NULL) {
         _unsafe_reset(self);
-        g_network_link(&self->dense);
+        g_network_bind(&self->dense);
 
         self->Create              = Create;
         self->Destroy             = Destroy;

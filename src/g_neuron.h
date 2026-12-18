@@ -54,14 +54,14 @@ typedef struct g_neurons_t {
 // SECTION: public API
 
 /**
- * @brief Wire a neuron object's function pointers and reset its state.
+ * @brief Bind a neuron object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy).
  * Clears @c page, sets @c n_id to -1 and @c _is_safe to false.
  *
  * @param[in,out] self  Neuron object to link. NULL is tolerated (no-op).
  */
-extern void g_neuron_link(g_neuron_t *self);
+extern void g_neuron_bind(g_neuron_t *self);
 
 /**
  * @brief Map an activation type to its elementwise implementation callback.

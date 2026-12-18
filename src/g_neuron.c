@@ -332,7 +332,7 @@ static void _af_softmax(g_page_t *page, int n_id) {
 /**
  * @brief Clear a neuron's data fields and safety flag.
  *
- * Function pointers are left untouched. Internal helper of g_neuron_link() and
+ * Function pointers are left untouched. Internal helper of g_neuron_bind() and
  * Destroy.
  *
  * @param[in,out] self  Neuron to reset; must be non-NULL (asserted).
@@ -526,14 +526,14 @@ static void Step_Forward_Y(struct g_neuron_t *self) {
 }
 
 /**
- * @brief Wire a neuron object's function pointers and reset its state.
+ * @brief Bind a neuron object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy).
  * Clears @c page, sets @c n_id to -1 and @c _is_safe to false.
  *
  * @param[in,out] self  Neuron object to link. NULL is tolerated (no-op).
  */
-void g_neuron_link(g_neuron_t *self) {
+void g_neuron_bind(g_neuron_t *self) {
     if (self != NULL) {
         // variables & intrinsic
         _unsafe_reset(self);

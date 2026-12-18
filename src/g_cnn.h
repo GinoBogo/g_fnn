@@ -20,7 +20,7 @@
 
 /*
  * Contract:
- * - Call g_cnn_link() exactly once before Create/Destroy (or again after
+ * - Call g_cnn_bind() exactly once before Create/Destroy (or again after
  *   Destroy). Stage objects are caller-owned and must already be created
  *   (safe) before g_cnn.Create.
  * - The dense head is an ordinary g_network_t over @p pages (at least two
@@ -109,7 +109,7 @@ typedef struct g_cnn_t {
 // SECTION: public API
 
 /**
- * @brief Wire a CNN runner object's function pointers and reset its state.
+ * @brief Bind a CNN runner object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy).
  * Clears the stage/page pointers, resets the embedded dense network and clears
@@ -117,7 +117,7 @@ typedef struct g_cnn_t {
  *
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
  */
-extern void g_cnn_link(g_cnn_t *self);
+extern void g_cnn_bind(g_cnn_t *self);
 
 /**
  * @brief Copy all CNN weights into @p dst.

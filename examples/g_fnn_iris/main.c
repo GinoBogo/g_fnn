@@ -401,7 +401,7 @@ int main(int argc, char *argv[]) {
 
     g_network_t network;
 
-    g_network_link(&network);
+    g_network_bind(&network);
 
     if (network.Create(&network, &pages)) {
         // load weights from file

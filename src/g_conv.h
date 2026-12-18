@@ -16,7 +16,7 @@
 
 /*
  * Contract:
- * - Call g_conv_link() exactly once per object (or again after Destroy),
+ * - Call g_conv_bind() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Configure the layer fields and buffers, then call
  *   Create().
  * - Buffers are caller-owned: they must outlive the layer and must not be
@@ -101,16 +101,16 @@ typedef struct g_conv_t {
 // SECTION: public API
 
 /**
- * @brief Wire a convolution object's function pointers and reset its state.
+ * @brief Bind a convolution object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-linking a live layer is unsupported. Clears all configuration and buffer
+ * re-binding a live layer is unsupported. Clears all configuration and buffer
  * fields, sets @c l_id to -1, @c af_type to UNKNOWN and clears the safety and
  * step-order flags.
  *
  * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
  */
-extern void g_conv_link(g_conv_t *self);
+extern void g_conv_bind(g_conv_t *self);
 
 /**
  * @brief Validate a convolution layer's configuration and buffer views.

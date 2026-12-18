@@ -23,7 +23,7 @@
 /**
  * @brief Clear a convolution layer's data fields, flags and safety state.
  *
- * Function pointers are left untouched. Internal helper of g_conv_link() and
+ * Function pointers are left untouched. Internal helper of g_conv_bind() and
  * Destroy.
  *
  * @param[in,out] self  Layer to reset; must be non-NULL (asserted).
@@ -590,14 +590,14 @@ static void Step_Backward(struct g_conv_t *self) {
 }
 
 /**
- * @brief Wire a convolution object's function pointers and reset its state.
+ * @brief Bind a convolution object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-linking a live layer is unsupported.
+ * re-binding a live layer is unsupported.
  *
  * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
  */
-void g_conv_link(g_conv_t *self) {
+void g_conv_bind(g_conv_t *self) {
     if (self != NULL) {
         _unsafe_reset(self);
 

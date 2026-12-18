@@ -18,7 +18,7 @@
 
 /*
  * Contract:
- * - Call g_network_link() exactly once per object (or again after Destroy),
+ * - Call g_network_bind() exactly once per object (or again after Destroy),
  *   before Create/Destroy. Re-linking a live network is unsupported.
  * - Training steps must run in order per sample:
  *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
@@ -92,15 +92,15 @@ typedef struct g_networks_t {
 // SECTION: public API
 
 /**
- * @brief Wire a network object's function pointers and reset its state.
+ * @brief Bind a network object's function pointers and reset its state.
  *
  * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-linking a live network is unsupported. Clears @c pages, empties @c layers
+ * re-binding a live network is unsupported. Clears @c pages, empties @c layers
  * and clears @c _is_safe.
  *
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
-extern void g_network_link(g_network_t *self);
+extern void g_network_bind(g_network_t *self);
 
 /**
  * @brief Validate a page array before network creation.
