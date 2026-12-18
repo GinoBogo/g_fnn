@@ -99,7 +99,7 @@ index = (1 * 3 + 2) * 3 + 1; /* = 16 */
 - **Parameters**: `w` (filter weights), `b` (biases).
 - **Activation**: `af_type`, `af_args` (only supported elementwise activations).
 - **Training helpers**: `lr`, `mse`, step-order flags.
-- `g_conv_get_weights(...)` / `g_conv_set_weights(...)`: copy or replace weights+biases.
+- `Get_Weights(...)` / `Set_Weights(...)`: copy or replace weights+biases.
 
 ## Small example (simplified)
 ```c
@@ -140,4 +140,4 @@ if (conv.Create(&conv)) {
 - `de_dx` is optional (can be `NULL`) if you do not need input gradients.
 - Not all activations are allowed for conv (for example `SOFTMAX` and `PRELU` are rejected).
 - Training steps must run in order.
-- `g_conv_set_weights()` only works at a safe sample boundary and rejects bad sizes/non-finite values.
+- `Set_Weights()` only works at a safe sample boundary and rejects bad sizes/non-finite values.

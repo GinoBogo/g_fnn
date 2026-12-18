@@ -342,6 +342,72 @@ static void Init_Weights(struct g_conv_t *self, float bias) {
 }
 
 /**
+ * @brief Copy this convolution layer's weights and biases into @p dst.
+ *
+ * Layout: @c w flattened as W[o][i][ky][kx] followed by @c b (out_c entries).
+ * Allowed mid-sample; requires a safe layer with valid parameter buffers.
+ *
+ * @param[in]  self   Safe convolution layer.
+ * @param[out] dst    Destination buffer; must be non-NULL.
+ * @param[in]  count  Destination length in floats; must equal w.len + b.len.
+ * @return true on success; false on invalid arguments, size mismatch or
+ *         unsafe layer.
+ */
+static bool Get_Weights(const g_conv_t *self, float *dst, int count) {
+    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
+
+    if (rvalue) {
+        const int expected = _conv_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected);
+
+        if (rvalue) {
+            memcpy(dst, self->w.ptr, (size_t)self->w.len * sizeof(float));
+            memcpy(dst + self->w.len, self->b.ptr, (size_t)self->b.len * sizeof(float));
+        }
+    }
+
+    return rvalue;
+}
+
+/**
+ * @brief Replace this convolution layer's weights and biases in place.
+ *
+ * Hot weight update: accepted only at a sample boundary (all step-order flags
+ * clear). Validates @p src (non-NULL, exact count, all finite values) before
+ * copying. On failure no weights are modified.
+ *
+ * @param[in,out] self   Convolution layer to update.
+ * @param[in]     src    Source buffer (same layout as Get_Weights).
+ * @param[in]     count  Source length in floats; must equal w.len + b.len.
+ * @return true on success; false on invalid arguments, unsafe point, size
+ *         mismatch or non-finite source values.
+ */
+static bool Set_Weights(g_conv_t *self, const float *src, int count) {
+    bool rvalue = _conv_update_safe(self) && (src != NULL);
+
+    if (rvalue) {
+        const int expected = _conv_weights_count(self);
+
+        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
+    }
+
+    if (rvalue) {
+        memcpy(self->w.ptr, src, (size_t)self->w.len * sizeof(float));
+        memcpy(self->b.ptr, src + self->w.len, (size_t)self->b.len * sizeof(float));
+
+        // clear the momentum buffer after a hot weight update
+        if (self->velocity.ptr != NULL) {
+            for (int i = 0; i < self->velocity.len; ++i) {
+                self->velocity.ptr[i] = 0.0f;
+            }
+        }
+    }
+
+    return rvalue;
+}
+
+/**
  * @brief Run this layer's forward pass: convolution, bias, then activation.
  *
  * Out-of-bounds input positions contribute zero (zero padding). On completion
@@ -612,6 +678,8 @@ void g_conv_vtable(g_conv_t *self) {
         self->Create        = Create;
         self->Destroy       = Destroy;
         self->Init_Weights  = Init_Weights;
+        self->Get_Weights   = Get_Weights;
+        self->Set_Weights   = Set_Weights;
         self->Step_Forward  = Step_Forward;
         self->Step_Errors   = Step_Errors;
         self->Step_Adjust   = Step_Adjust;
@@ -725,71 +793,6 @@ bool g_conv_check(const g_conv_t *self) {
     return rvalue;
 }
 
-/**
- * @brief Copy this convolution layer's weights and biases into @p dst.
- *
- * Layout: @c w flattened as W[o][i][ky][kx] followed by @c b (out_c entries).
- * Allowed mid-sample; requires a safe layer with valid parameter buffers.
- *
- * @param[in]  self   Safe convolution layer.
- * @param[out] dst    Destination buffer; must be non-NULL.
- * @param[in]  count  Destination length in floats; must equal w.len + b.len.
- * @return true on success; false on invalid arguments, size mismatch or
- *         unsafe layer.
- */
-bool g_conv_get_weights(const g_conv_t *self, float *dst, int count) {
-    bool rvalue = (self != NULL) && (dst != NULL) && self->_is_safe;
-
-    if (rvalue) {
-        const int expected = _conv_weights_count(self);
-
-        rvalue = (expected > 0) && (count == expected);
-
-        if (rvalue) {
-            memcpy(dst, self->w.ptr, (size_t)self->w.len * sizeof(float));
-            memcpy(dst + self->w.len, self->b.ptr, (size_t)self->b.len * sizeof(float));
-        }
-    }
-
-    return rvalue;
-}
-
-/**
- * @brief Replace this convolution layer's weights and biases in place.
- *
- * Hot weight update: accepted only at a sample boundary (all step-order flags
- * clear). Validates @p src (non-NULL, exact count, all finite values) before
- * copying. On failure no weights are modified.
- *
- * @param[in,out] self   Convolution layer to update.
- * @param[in]     src    Source buffer (same layout as g_conv_get_weights).
- * @param[in]     count  Source length in floats; must equal w.len + b.len.
- * @return true on success; false on invalid arguments, unsafe point, size
- *         mismatch or non-finite source values.
- */
-bool g_conv_set_weights(g_conv_t *self, const float *src, int count) {
-    bool rvalue = _conv_update_safe(self) && (src != NULL);
-
-    if (rvalue) {
-        const int expected = _conv_weights_count(self);
-
-        rvalue = (expected > 0) && (count == expected) && _all_finite(src, count);
-    }
-
-    if (rvalue) {
-        memcpy(self->w.ptr, src, (size_t)self->w.len * sizeof(float));
-        memcpy(self->b.ptr, src + self->w.len, (size_t)self->b.len * sizeof(float));
-
-        // clear the momentum buffer after a hot weight update
-        if (self->velocity.ptr != NULL) {
-            for (int i = 0; i < self->velocity.len; ++i) {
-                self->velocity.ptr[i] = 0.0f;
-            }
-        }
-    }
-
-    return rvalue;
-}
 
 // -----------------------------------------------------------------------------
 // End of File

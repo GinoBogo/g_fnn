@@ -33,8 +33,8 @@
  *   SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH and SIGMOID. PRELU and SOFTMAX are
  *   rejected by Create. LEAKY_RELU/ELU require af_args.ptr != NULL and
  *   af_args.len >= 1.
- * - Hot weight updates use g_conv_get_weights()/g_conv_set_weights(); set is
- *   accepted only at a sample boundary and validates size and finite values.
+ * - Hot weight updates use Get_Weights()/Set_Weights(); set is accepted only
+ *   at a sample boundary and validates size and finite values.
  * - Momentum is optional: set @c velocity.ptr to a caller-owned buffer of
  *   @c w.len floats and @c momentum in [0, 1). With a NULL @c velocity the
  *   update falls back to plain SGD. Bias updates use plain SGD.
@@ -126,6 +126,33 @@ typedef struct g_conv_t {
      */
     void (*Init_Weights)(struct g_conv_t *self, float bias);
     /**
+     * @brief Copy this convolution layer's weights and biases into @p dst.
+     *
+     * Layout: @c w flattened as W[o][i][ky][kx] followed by @c b (out_c entries).
+     * Allowed mid-sample; requires a safe layer with valid parameter buffers.
+     *
+     * @param[in]  self   Safe convolution layer.
+     * @param[out] dst    Destination buffer; must be non-NULL.
+     * @param[in]  count  Destination length in floats; must equal w.len + b.len.
+     * @return true on success; false on invalid arguments, size mismatch or
+     *         unsafe layer.
+     */
+    bool (*Get_Weights)(const struct g_conv_t *self, float *dst, int count);
+    /**
+     * @brief Replace this convolution layer's weights and biases in place.
+     *
+     * Hot weight update: accepted only at a sample boundary (all step-order flags
+     * clear). Validates @p src (non-NULL, exact count, all finite values) before
+     * copying. On failure no weights are modified.
+     *
+     * @param[in,out] self   Convolution layer to update.
+     * @param[in]     src    Source buffer (same layout as Get_Weights).
+     * @param[in]     count  Source length in floats; must equal w.len + b.len.
+     * @return true on success; false on invalid arguments, unsafe point, size
+     *         mismatch or non-finite source values.
+     */
+    bool (*Set_Weights)(struct g_conv_t *self, const float *src, int count);
+    /**
      * @brief Run the convolution forward pass and activation.
      *
      * @param[in,out] self  Convolution layer to evaluate.
@@ -186,35 +213,6 @@ extern void g_conv_vtable(g_conv_t *self);
  * @return true if and only if every invariant holds.
  */
 extern bool g_conv_check(const g_conv_t *self);
-
-/**
- * @brief Copy this convolution layer's weights and biases into @p dst.
- *
- * Layout: @c w flattened as W[o][i][ky][kx] followed by @c b (out_c entries).
- * Allowed mid-sample; requires a safe layer with valid parameter buffers.
- *
- * @param[in]  self   Safe convolution layer.
- * @param[out] dst    Destination buffer; must be non-NULL.
- * @param[in]  count  Destination length in floats; must equal w.len + b.len.
- * @return true on success; false on invalid arguments, size mismatch or
- *         unsafe layer.
- */
-extern bool g_conv_get_weights(const g_conv_t *self, float *dst, int count);
-
-/**
- * @brief Replace this convolution layer's weights and biases in place.
- *
- * Hot weight update: accepted only at a sample boundary (all step-order flags
- * clear). Validates @p src (non-NULL, exact count, all finite values) before
- * copying. On failure no weights are modified.
- *
- * @param[in,out] self   Convolution layer to update.
- * @param[in]     src    Source buffer (same layout as g_conv_get_weights).
- * @param[in]     count  Source length in floats; must equal w.len + b.len.
- * @return true on success; false on invalid arguments, unsafe point, size
- *         mismatch or non-finite source values.
- */
-extern bool g_conv_set_weights(g_conv_t *self, const float *src, int count);
 
 #endif // G_CONV_H
 

@@ -27,11 +27,11 @@ copyable, and have no constructor/destructor overhead beyond the explicit
 `Create`/`Destroy` calls you control.
 
 **On-the-fly weight replacement.** All weights of a network can be replaced
-in place with `g_mlp_set_weights` or `cnn.Set_Weights(...)`, or one layer at a
-time with `g_layer_set_weights` / `g_mlp_set_layer_weights`. Updates require
-a sample boundary and an exact, finite weight layout; failed updates change
-nothing. This lets a ground station push new weights without reallocating or
-re-aliasing buffers.
+in place with `g_mlp_set_weights`, `conv.Set_Weights(...)`, or
+`cnn.Set_Weights(...)`, or one layer at a time with `g_layer_set_weights` /
+`g_mlp_set_layer_weights`. Updates require a sample boundary and an exact,
+finite weight layout; failed updates change nothing. This lets a ground station
+push new weights without reallocating or re-aliasing buffers.
 
 **On-device learning.** The library provides a built-in backpropagation
 algorithm, so a model can keep learning after it is already deployed. This
@@ -198,29 +198,6 @@ Weights start from random values. The library uses a global pseudo-random
 generator with optional explicit seeds, so the same seed and layout produce
 the same initial weights and results every run. This is useful for tests,
 debugging, and comparing experiments.
-
-## Hot weight updates
-
-The library can replace trained weights in a running model, for example to
-push an update from a ground station to a satellite. Updates stay in place
-and never allocate or re-alias buffers.
-
-- **API**: use `g_layer_set_weights`, `g_mlp_set_weights`,
-  `g_mlp_set_layer_weights`, `g_conv_set_weights`, or
-  `cnn.Set_Weights(...)`. Read current weights back with the matching
-  `*_get_weights` functions, or `cnn.Get_Weights(...)` for a CNN.
-- **Layout**: dense layers store weights row-major with the bias in the last
-  column of each row. A network buffer concatenates its layers in order. A
-  convolution buffer stores `w` then `b`. A CNN buffer stores convolution
-  stages in order (each `w` then `b`), then the dense layers.
-- **Validated before writing**: the length must match exactly, pointers must
-  be non-NULL, and every value must be finite. Failed updates leave all
-  weights unchanged.
-- **Only between samples**: setters are accepted only at a sample boundary
-  (all step flags clear). Getters are also allowed while running. There is no
-  locking; callers must coordinate single-threaded use.
-- **Momentum reset**: successful dense-layer updates clear the momentum
-  velocity buffers for those layers.
 
 ## Modules
 

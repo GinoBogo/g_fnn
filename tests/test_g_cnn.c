@@ -1273,7 +1273,7 @@ static void test_conv_momentum(void) {
     for (int i = 0; i < 10; ++i) {
         src[i] = 0.01f * (float)(i + 1);
     }
-    CHECK(g_conv_set_weights(&f.conv, src, 10), "conv momentum: hot set");
+    CHECK(f.conv.Set_Weights(&f.conv, src, 10), "conv momentum: hot set");
     int nonzero = 0;
     for (int i = 0; i < n_w; ++i) {
         if (vel[i] != 0.0f) {
@@ -1381,33 +1381,33 @@ static void test_hot_weight_update_cnn(void) {
         float src[4] = {1.25f, -0.5f, 0.75f, 2.0f};
         float dst[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-        CHECK(g_conv_set_weights(&f.conv, src, 4), "conv hot: set");
+        CHECK(f.conv.Set_Weights(&f.conv, src, 4), "conv hot: set");
         CHECK(memcmp(f.w, src, sizeof(float) * 2) == 0, "conv hot: weights set");
         CHECK(memcmp(f.b, src + 2, sizeof(float) * 2) == 0, "conv hot: biases set");
 
-        CHECK(g_conv_get_weights(&f.conv, dst, 4), "conv hot: get");
+        CHECK(f.conv.Get_Weights(&f.conv, dst, 4), "conv hot: get");
         CHECK(memcmp(dst, src, sizeof(float) * 4) == 0, "conv hot: get round trip");
 
-        CHECK(!g_conv_get_weights(&f.conv, NULL, 4), "conv hot: NULL dst rejected");
-        CHECK(!g_conv_get_weights(&f.conv, dst, 3), "conv hot: get wrong count rejected");
-        CHECK(!g_conv_set_weights(&f.conv, NULL, 4), "conv hot: NULL src rejected");
-        CHECK(!g_conv_set_weights(&f.conv, src, 3), "conv hot: set wrong count rejected");
+        CHECK(!f.conv.Get_Weights(&f.conv, NULL, 4), "conv hot: NULL dst rejected");
+        CHECK(!f.conv.Get_Weights(&f.conv, dst, 3), "conv hot: get wrong count rejected");
+        CHECK(!f.conv.Set_Weights(&f.conv, NULL, 4), "conv hot: NULL src rejected");
+        CHECK(!f.conv.Set_Weights(&f.conv, src, 3), "conv hot: set wrong count rejected");
 
         float snap[4];
         memcpy(snap, src, sizeof(float) * 4);
 
         src[3] = NAN;
-        CHECK(!g_conv_set_weights(&f.conv, src, 4), "conv hot: non-finite rejected");
+        CHECK(!f.conv.Set_Weights(&f.conv, src, 4), "conv hot: non-finite rejected");
         CHECK(memcmp(f.w, snap, sizeof(float) * 2) == 0, "conv hot: weights unchanged on failure");
         CHECK(memcmp(f.b, snap + 2, sizeof(float) * 2) == 0, "conv hot: biases unchanged on failure");
         src[3] = 2.0f;
 
         f.conv.Step_Forward(&f.conv);
         CHECK(f.conv._fwd_done, "conv hot: forward done");
-        CHECK(!g_conv_set_weights(&f.conv, src, 4), "conv hot: set rejected mid-sample");
+        CHECK(!f.conv.Set_Weights(&f.conv, src, 4), "conv hot: set rejected mid-sample");
         CHECK(memcmp(f.w, snap, sizeof(float) * 2) == 0, "conv hot: weights unchanged mid-sample");
         CHECK(memcmp(f.b, snap + 2, sizeof(float) * 2) == 0, "conv hot: biases unchanged mid-sample");
-        CHECK(g_conv_get_weights(&f.conv, dst, 4), "conv hot: get allowed mid-sample");
+        CHECK(f.conv.Get_Weights(&f.conv, dst, 4), "conv hot: get allowed mid-sample");
         CHECK(memcmp(dst, src, sizeof(float) * 4) == 0, "conv hot: mid-sample get matches");
 
         conv_fixture_free(&f);
