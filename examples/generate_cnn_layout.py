@@ -562,9 +562,9 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
         "    if (layout == NULL) {",
         "        return;",
         "    }",
-        "    layout->cnn.mlp.loss_type = CNN_LAYOUT_LOSS_TYPE;",
-        "    layout->cnn.mlp.lr_decay = CNN_LAYOUT_LR_DECAY;",
-        "    layout->cnn.mlp.lr_multiplier = CNN_LAYOUT_LR_MULTIPLIER;",
+        "    layout->cnn.dense.loss_type = CNN_LAYOUT_LOSS_TYPE;",
+        "    layout->cnn.dense.lr_decay = CNN_LAYOUT_LR_DECAY;",
+        "    layout->cnn.dense.lr_multiplier = CNN_LAYOUT_LR_MULTIPLIER;",
         "}",
         "",
         "// -----------------------------------------------------------------------------",
@@ -675,7 +675,7 @@ def main():
     print("  Source file 'cnn_layout.c' generated successfully.")
     print("\nNext steps (C):")
     print("  1) cnn_layout_t layout; cnn_layout_init(&layout);  /* applies training defaults */")
-    print("  2) layout.cnn.mlp.Init_Weights_Seeded(&layout.cnn.mlp, 0.0f, 1234u);")
+    print("  2) layout.cnn.Init_Weights_Seeded(&layout.cnn, 0.0f, 1234u);")
     print("  3) Train with layout.cnn.Step_* per sample; destroy with cnn_layout_destroy(&layout).")
 
 
