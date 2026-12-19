@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
 import math
 import os
 import shutil
@@ -124,6 +125,11 @@ AF_ARGS_INIT = {
 
 CNN_HEADER_NAME = "cnn_layout.h"
 CNN_SOURCE_NAME = "cnn_layout.c"
+
+# JSON file that stores / restores the network parameters.
+LAYOUT_FILE_TYPE = "cnn-layout"
+LAYOUT_FILE_VERSION = 1
+DEFAULT_LAYOUT_FILE = "cnn_layout.json"
 
 # Limits used by the interactive UI only (the command line is not restricted).
 MAX_IMAGE_DIM = 1024
@@ -1219,6 +1225,318 @@ def print_plan_summary(input_shape, stages, dense):
 
 
 # -----------------------------------------------------------------------------
+# Layout files (JSON)
+# -----------------------------------------------------------------------------
+#
+# Example of a file written by --save / the Save button:
+#
+# {
+#   "type": "cnn-layout",
+#   "version": 1,
+#   "input_shape": [1, 8, 8],
+#   "cnn_stages": [
+#     {"kind": "conv", "filters": 4, "kernel": [3, 3], "stride": [1, 1], "padding": "same", "activation": "GELU", "learning_rate": 0.002},
+#     {"kind": "pool", "kernel": [2, 2], "stride": [2, 2]}
+#   ],
+#   "dense_layers": [
+#     {"neurons": 16, "activation": "GELU", "learning_rate": 0.005},
+#     {"neurons": 3, "activation": "SOFTMAX", "learning_rate": 0.01}
+#   ],
+#   "momentum": 0.0,
+#   "lr_decay": 1.0,
+#   "lr_multiplier": 1.0
+# }
+#
+# "input_shape" is [channels, height, width]; "padding" is "same", "valid" or a
+# pair such as [1, 1]. "input_shape", "cnn_stages" and "dense_layers" are
+# required; everything else falls back to the defaults shown above.
+
+
+def _json_int(value):
+    """Whole number from a JSON value (8 or 8.0), else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _json_float(value):
+    """Finite number from a JSON value, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _check_header(data):
+    """Check the "type" and "version" keys shared by every layout file."""
+    if not isinstance(data, dict):
+        raise TypeError("the file must contain a JSON object.")
+    kind = data.get("type")
+    if kind is not None and kind != LAYOUT_FILE_TYPE:
+        raise ValueError(
+            f'this is a "{kind}" file, but this script reads "{LAYOUT_FILE_TYPE}" files.'
+        )
+    version = _json_int(data.get("version", LAYOUT_FILE_VERSION))
+    if version is None or not 1 <= version <= LAYOUT_FILE_VERSION:
+        raise ValueError(f"unsupported file version {data.get('version')!r}.")
+
+
+def _read_training_keys(data, keys):
+    """Read the optional global training numbers, each with its own rule."""
+    values = {}
+    for key, default, valid, rule in keys:
+        value = _json_float(data.get(key, default))
+        if value is None or not valid(value):
+            raise ValueError(f'"{key}" must be {rule}.')
+        values[key] = value
+    return values
+
+
+def layout_to_text(data):
+    """Pretty JSON: one line per setting and one line per layer or stage."""
+    lines = ["{"]
+    items = list(data.items())
+    for n, (key, value) in enumerate(items):
+        comma = "," if n < len(items) - 1 else ""
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            lines.append(f"  {json.dumps(key)}: [")
+            for j, item in enumerate(value):
+                sep = "," if j < len(value) - 1 else ""
+                lines.append(f"    {json.dumps(item)}{sep}")
+            lines.append(f"  ]{comma}")
+        else:
+            lines.append(f"  {json.dumps(key)}: {json.dumps(value)}{comma}")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def load_layout_file(path):
+    """Read and validate a layout file. Raises ValueError with a clear message."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except OSError as exc:
+        raise ValueError(f"cannot read '{path}': {exc.strerror or exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"'{path}' is not a text file.") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"'{path}' is not valid JSON ({exc}).") from exc
+    return layout_from_dict(data)
+
+
+def save_layout_file(path, data):
+    """Write a layout dict (see layout_to_dict) as JSON. Raises OSError."""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(layout_to_text(data))
+
+
+def _json_pair(value, name, min_value=1, example="[3, 3]"):
+    """[h, w] or "HxW" as a tuple of two whole numbers >= min_value."""
+    if isinstance(value, str):
+        pair = _parse_pair(value)
+    elif isinstance(value, (list, tuple)) and len(value) == 2:
+        pair = (_json_int(value[0]), _json_int(value[1]))
+        if None in pair:
+            pair = None
+    else:
+        pair = None
+    if pair is None or min(pair) < min_value:
+        raise ValueError(
+            f"{name} must be a pair of whole numbers >= {min_value}, such as {example}."
+        )
+    return tuple(pair)
+
+
+def _stage_from_json(item, label):
+    if not isinstance(item, dict):
+        raise TypeError(f"{label} must be an object.")
+    kind = str(item.get("kind", "")).strip().lower()
+    if kind == "conv":
+        filters = _json_int(item.get("filters"))
+        if filters is None or filters < 1:
+            raise ValueError(f'{label}: "filters" must be a whole number >= 1.')
+        k = _json_pair(item.get("kernel", [3, 3]), f'{label}: "kernel"')
+        s = _json_pair(
+            item.get("stride", [1, 1]), f'{label}: "stride"', example="[1, 1]"
+        )
+        padding = item.get("padding", "same")
+        mode = padding.strip().lower() if isinstance(padding, str) else None
+        if mode == "same":
+            p = (k[0] // 2, k[1] // 2)
+        elif mode == "valid":
+            p = (0, 0)
+        else:
+            try:
+                p = _json_pair(padding, "padding", min_value=0)
+            except ValueError:
+                raise ValueError(
+                    f'{label}: "padding" must be "same", "valid" or a pair '
+                    "such as [1, 1]."
+                ) from None
+        af = str(item.get("activation", "GELU")).strip().upper()
+        if af not in CONV_ACTIVATIONS:
+            raise ValueError(
+                f'{label}: unknown activation "{af}"; use one of: '
+                + ", ".join(sorted(CONV_ACTIVATIONS))
+                + "."
+            )
+        lr = _json_float(item.get("learning_rate", 0.002))
+        if lr is None or lr < 0:
+            raise ValueError(f'{label}: "learning_rate" must be a number >= 0.')
+        return {
+            "kind": "conv",
+            "out_c": filters,
+            "k": k,
+            "s": s,
+            "p": p,
+            "af": af,
+            "lr": lr,
+        }
+    if kind == "pool":
+        k = _json_pair(
+            item.get("kernel", [2, 2]), f'{label}: "kernel"', example="[2, 2]"
+        )
+        s = _json_pair(
+            item.get("stride", [2, 2]), f'{label}: "stride"', example="[2, 2]"
+        )
+        return {"kind": "pool", "k": k, "s": s}
+    raise ValueError(f'{label}: "kind" must be "conv" or "pool".')
+
+
+def layout_from_dict(data):
+    """Validate decoded JSON and return normalized network parameters.
+
+    The result has the same shape as an entry of PRESETS. Raises ValueError
+    with a readable message. Only field-level checks happen here; build_plan()
+    still checks that the shapes fit together before anything is generated.
+    """
+    _check_header(data)
+
+    shape = data.get("input_shape")
+    if not isinstance(shape, (list, tuple)) or len(shape) != 3:
+        raise ValueError(
+            '"input_shape" must be [channels, height, width], e.g. [1, 8, 8].'
+        )
+    dims = [_json_int(v) for v in shape]
+    if any(d is None or d < 1 for d in dims):
+        raise ValueError('"input_shape" must contain whole numbers >= 1.')
+
+    raw_stages = data.get("cnn_stages")
+    if not isinstance(raw_stages, list) or not raw_stages:
+        raise ValueError('"cnn_stages" must be a non-empty list of conv / pool stages.')
+    stages = [
+        _stage_from_json(item, f'"cnn_stages" entry {i}')
+        for i, item in enumerate(raw_stages, 1)
+    ]
+
+    raw_dense = data.get("dense_layers")
+    if not isinstance(raw_dense, list) or not raw_dense:
+        raise ValueError(
+            '"dense_layers" must be a non-empty list (hidden layers, then output).'
+        )
+    dense = []
+    for i, item in enumerate(raw_dense, 1):
+        label = f'"dense_layers" entry {i}'
+        if not isinstance(item, dict):
+            raise TypeError(f"{label} must be an object.")
+        neurons = _json_int(item.get("neurons"))
+        if neurons is None or neurons < 1:
+            raise ValueError(f'{label}: "neurons" must be a whole number >= 1.')
+        af = str(item.get("activation", "GELU")).strip().upper()
+        if af not in DENSE_ACTIVATIONS:
+            raise ValueError(
+                f'{label}: unknown activation "{af}"; use one of: '
+                + ", ".join(sorted(DENSE_ACTIVATIONS))
+                + "."
+            )
+        default_lr = 0.01 if i == len(raw_dense) else 0.005
+        lr = _json_float(item.get("learning_rate", default_lr))
+        if lr is None or lr < 0:
+            raise ValueError(f'{label}: "learning_rate" must be a number >= 0.')
+        dense.append((neurons, af, lr))
+
+    training = _read_training_keys(
+        data,
+        [
+            (
+                "momentum",
+                0.0,
+                lambda v: 0 <= v < 1,
+                "a number from 0 up to (not including) 1",
+            ),
+            ("lr_decay", 1.0, lambda v: v > 0, "a number > 0"),
+            ("lr_multiplier", 1.0, lambda v: v > 0, "a number > 0"),
+        ],
+    )
+    return {
+        "input_shape": tuple(dims),
+        "cnn_stages": stages,
+        "dense_layers": dense,
+        "momentum": training["momentum"],
+        "lr_decay": training["lr_decay"],
+        "lr_multiplier": training["lr_multiplier"],
+    }
+
+
+def _padding_name(p, k):
+    p = tuple(p)
+    if p == (k[0] // 2, k[1] // 2):
+        return "same"
+    if p == (0, 0):
+        return "valid"
+    return list(p)
+
+
+def layout_to_dict(
+    input_shape, cnn_stages, dense_layers, momentum=0.0, lr_decay=1.0, lr_multiplier=1.0
+):
+    """Network parameters as a JSON-ready dict (inverse of layout_from_dict)."""
+    stages = []
+    for s in cnn_stages:
+        if s["kind"] == "conv":
+            stages.append(
+                {
+                    "kind": "conv",
+                    "filters": int(s["out_c"]),
+                    "kernel": list(s["k"]),
+                    "stride": list(s["s"]),
+                    "padding": _padding_name(s["p"], s["k"]),
+                    "activation": str(s["af"]).upper(),
+                    "learning_rate": float(s["lr"]),
+                }
+            )
+        else:
+            stages.append(
+                {"kind": "pool", "kernel": list(s["k"]), "stride": list(s["s"])}
+            )
+    dense = [
+        {
+            "neurons": int(item[0]),
+            "activation": str(item[1]).upper(),
+            "learning_rate": float(item[2]),
+        }
+        for item in dense_layers
+    ]
+    return {
+        "type": LAYOUT_FILE_TYPE,
+        "version": LAYOUT_FILE_VERSION,
+        "input_shape": [int(v) for v in input_shape],
+        "cnn_stages": stages,
+        "dense_layers": dense,
+        "momentum": float(momentum),
+        "lr_decay": float(lr_decay),
+        "lr_multiplier": float(lr_multiplier),
+    }
+
+
+# -----------------------------------------------------------------------------
 # TUI helpers
 # -----------------------------------------------------------------------------
 
@@ -1266,6 +1584,35 @@ def _valid_momentum(text):
 def _valid_positive(text):
     v = _to_float(text)
     return v is not None and v > 0
+
+
+def check_ui_limits(data):
+    """Raise ValueError if a loaded layout does not fit the interactive UI."""
+    channels = data["input_shape"][0]
+    if channels not in (1, 3):
+        raise ValueError(
+            "the interactive UI supports 1 (grayscale) or 3 (color) image "
+            f"channels, this file has {channels}."
+        )
+    if len(data["cnn_stages"]) > MAX_STAGES:
+        raise ValueError(
+            f"the interactive UI supports at most {MAX_STAGES} CNN stages, "
+            f"this file has {len(data['cnn_stages'])}."
+        )
+    if not 2 <= len(data["dense_layers"]) <= MAX_DENSE:
+        raise ValueError(
+            f"the interactive UI needs 2 to {MAX_DENSE} dense layers (at least one "
+            f"hidden layer and the output), this file has {len(data['dense_layers'])}."
+        )
+    for i, stage in enumerate(data["cnn_stages"], 1):
+        if stage["kind"] != "conv":
+            continue
+        k = stage["k"]
+        if tuple(stage["p"]) not in ((k[0] // 2, k[1] // 2), (0, 0)):
+            raise ValueError(
+                f'"cnn_stages" entry {i}: the interactive UI only supports '
+                '"same" or "valid" padding.'
+            )
 
 
 def _with_current(options, current):
@@ -1329,6 +1676,141 @@ if TEXTUAL_AVAILABLE:
         def action_cancel(self) -> None:
             self.dismiss(None)
 
+    class JsonFilterTree(DirectoryTree):
+        """Directory tree that lists folders and .json files only."""
+
+        def filter_paths(self, paths):
+            kept = []
+            for path in paths:
+                try:
+                    if path.is_dir() or path.suffix.lower() == ".json":
+                        kept.append(path)
+                except OSError:
+                    pass
+            return kept
+
+    class FilePickerScreen(ModalScreen):
+        """Pick a layout file to open, or the file name to save to."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
+
+        DEFAULT_CSS = """
+        FilePickerScreen { align: center middle; }
+        #file-dialog {
+            width: 96; max-width: 95%; height: 80%;
+            padding: 1 2; border: round $primary; background: $surface;
+        }
+        #file-title { text-style: bold; margin-bottom: 1; }
+        #file-path-row { height: auto; }
+        #file-path-row Label { width: auto; padding: 1 1 0 0; color: $text-muted; }
+        #file-path { width: 1fr; }
+        #file-up { margin-left: 1; min-width: 8; }
+        #file-tree { height: 1fr; border: solid $primary-muted; margin-top: 1; }
+        #file-error { height: auto; color: $error; margin-top: 1; }
+        #file-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #file-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, mode, directory, filename=""):
+            super().__init__()
+            self.mode = mode  # "open" or "save"
+            start = os.path.abspath(os.path.expanduser(directory or "."))
+            self.root_dir = start if os.path.isdir(start) else os.getcwd()
+            self.filename = filename
+
+        def compose(self) -> ComposeResult:
+            verb = "Open" if self.mode == "open" else "Save"
+            first = os.path.join(self.root_dir, self.filename)
+            with Vertical(id="file-dialog"):
+                yield Label(f"{verb} layout (JSON file)", id="file-title")
+                with Horizontal(id="file-path-row"):
+                    yield Label("File")
+                    yield Input(first, id="file-path")
+                    yield Button("Up", id="file-up", tooltip="Go to the parent folder")
+                yield JsonFilterTree(self.root_dir, id="file-tree")
+                yield Static("", id="file-error")
+                with Horizontal(id="file-buttons"):
+                    yield Button(verb, id="file-ok", variant="primary")
+                    yield Button("Cancel", id="file-cancel")
+
+        def on_mount(self) -> None:
+            target = "#file-tree" if self.mode == "open" else "#file-path"
+            self.query_one(target).focus()
+
+        def _error(self, message):
+            self.query_one("#file-error", Static).update(Text(message))
+
+        def _fill_path(self, directory):
+            """Put `directory` (plus the current file name when saving) in the box."""
+            box = self.query_one("#file-path", Input)
+            if self.mode == "save":
+                current = box.value.strip()
+                name = os.path.basename(current)
+                if not name or os.path.isdir(os.path.expanduser(current)):
+                    name = self.filename or "layout.json"
+                box.value = os.path.join(directory, name)
+            else:
+                box.value = os.path.join(directory, "")
+
+        def _show_dir(self, directory):
+            """Re-root the tree at `directory`."""
+            self.root_dir = os.path.abspath(directory)
+            self.query_one("#file-tree", JsonFilterTree).path = self.root_dir
+            self._fill_path(self.root_dir)
+
+        def _confirm(self):
+            raw = self.query_one("#file-path", Input).value.strip()
+            if not raw:
+                self._error("Type or pick a file name first.")
+                return
+            path = os.path.abspath(os.path.expanduser(raw))
+            if os.path.isdir(path):
+                self._show_dir(path)  # a folder: go into it
+                return
+            if self.mode == "open":
+                if not os.path.isfile(path):
+                    self._error(f"File not found: {path}")
+                    return
+            else:
+                if not path.lower().endswith(".json"):
+                    path += ".json"
+                parent = os.path.dirname(path)
+                if os.path.exists(parent) and not os.path.isdir(parent):
+                    self._error(f"Not a folder: {parent}")
+                    return
+            self.dismiss(path)
+
+        def on_directory_tree_file_selected(self, event) -> None:
+            event.stop()
+            self.query_one("#file-path", Input).value = str(event.path)
+            # Keyboard flow: Enter on a file, then Enter again to confirm
+            # (or edit the name first when saving).
+            self.query_one("#file-ok" if self.mode == "open" else "#file-path").focus()
+
+        def on_directory_tree_directory_selected(self, event) -> None:
+            event.stop()
+            self._fill_path(str(event.path))
+
+        def on_input_changed(self, event) -> None:
+            event.stop()  # keep the main form from reacting to this box
+            self._error("")
+
+        def on_input_submitted(self, event) -> None:
+            event.stop()
+            self._confirm()
+
+        def on_button_pressed(self, event) -> None:
+            event.stop()
+            if event.button.id == "file-ok":
+                self._confirm()
+            elif event.button.id == "file-up":
+                self._show_dir(os.path.dirname(self.root_dir))
+            else:
+                self.dismiss(None)
+
+        def action_cancel(self) -> None:
+            self.dismiss(None)
+
     class ResultScreen(ModalScreen):
         """Confirmation shown after the files have been written."""
 
@@ -1380,15 +1862,21 @@ if TEXTUAL_AVAILABLE:
         #confirm-buttons Button { margin-left: 2; }
         """
 
-        def __init__(self, existing_files):
+        def __init__(self, existing_files, message=None):
             super().__init__()
             self.existing_files = existing_files
+            self.message = message
 
         def compose(self) -> ComposeResult:
             names = ", ".join(self.existing_files)
             with Vertical(id="confirm-dialog"):
                 yield Label("Overwrite existing files?", id="confirm-title")
-                yield Static(f"{names} already exist in the output directory.")
+                yield Static(
+                    Text(
+                        self.message
+                        or f"{names} already exist in the output directory."
+                    )
+                )
                 with Horizontal(id="confirm-buttons"):
                     yield Button("Cancel", id="cancel")
                     yield Button("Overwrite", id="overwrite", variant="primary")
@@ -1408,6 +1896,8 @@ if TEXTUAL_AVAILABLE:
 
         BINDINGS: ClassVar[list[Binding]] = [
             Binding("ctrl+g", "generate", "Generate files", priority=True),
+            Binding("ctrl+o", "open_layout", "Open", priority=True),
+            Binding("ctrl+s", "save_layout", "Save", priority=True),
             Binding("ctrl+q", "quit", "Quit"),
             Binding("ctrl+x", "forced_quit_x", "Quit", show=False, priority=True),
             Binding("ctrl+c", "forced_quit_c", "Quit", show=False, priority=True),
@@ -1462,7 +1952,7 @@ if TEXTUAL_AVAILABLE:
         #bottom { height: auto; padding: 0 1; }
         #bottom Label { width: auto; padding: 1 1 0 0; color: $text-muted; }
         #outdir { width: 1fr; }
-        #bottom Button { margin-left: 1; }
+        #bottom Button { margin-left: 1; min-width: 10; }
         """
 
         def __init__(
@@ -1472,6 +1962,9 @@ if TEXTUAL_AVAILABLE:
             lr_multiplier=1.0,
             output_dir=".",
             overwrite=False,
+            initial=None,
+            layout_path=None,
+            save_default=None,
         ):
             super().__init__()
             self.momentum_text = str(momentum)
@@ -1491,6 +1984,42 @@ if TEXTUAL_AVAILABLE:
             self.input_shape = tuple(input_shape)
             self.stages = self._stage_rows_from_specs(stages)
             self.dense_layers = self._dense_rows_from_specs(dense)
+            self.image_type = "grayscale"
+            self.image_h = "8"
+            self.image_w = "8"
+            self.classes_text = "3"
+            # JSON layout file currently open / last saved, and the path that
+            # the Save dialog suggests when no file has been opened yet.
+            self.layout_path = os.path.abspath(layout_path) if layout_path else None
+            self.save_default = os.path.abspath(save_default) if save_default else None
+            if initial:
+                self._adopt(initial)
+            self._update_subtitle()
+
+        def _adopt(self, data):
+            """Make the model (not the widgets) match a loaded layout."""
+            channels, height, width = data["input_shape"]
+            self.input_shape = (channels, height, width)
+            self.image_type = "grayscale" if channels == 1 else "color"
+            self.image_h = str(height)
+            self.image_w = str(width)
+            self.stages = self._stage_rows_from_specs(data["cnn_stages"])
+            self.dense_layers = self._dense_rows_from_specs(data["dense_layers"])
+            self.momentum_text = str(data["momentum"])
+            self.lr_decay_text = str(data["lr_decay"])
+            self.lr_mult_text = str(data["lr_multiplier"])
+            # The Classes box only validates (the output layer has its own
+            # neuron count), so mirror the output size when it is a valid value.
+            n_out = data["dense_layers"][-1][0]
+            if 2 <= n_out <= MAX_CLASSES:
+                self.classes_text = str(n_out)
+
+        def _update_subtitle(self):
+            base = "writes cnn_layout.h and cnn_layout.c"
+            if self.layout_path:
+                self.sub_title = f"{os.path.basename(self.layout_path)} · {base}"
+            else:
+                self.sub_title = base
 
         # ---- model conversion ------------------------------------------------
 
@@ -1579,14 +2108,14 @@ if TEXTUAL_AVAILABLE:
                                             ("Grayscale", "grayscale"),
                                             ("Color", "color"),
                                         ],
-                                        value="grayscale",
+                                        value=self.image_type,
                                         allow_blank=False,
                                         id="g-color",
                                     )
                                 with Vertical(classes="field narrow"):
                                     yield Label("Height")
                                     yield Input(
-                                        "8",
+                                        self.image_h,
                                         id="g-h",
                                         type="integer",
                                         validators=[
@@ -1599,7 +2128,7 @@ if TEXTUAL_AVAILABLE:
                                 with Vertical(classes="field narrow"):
                                     yield Label("Width")
                                     yield Input(
-                                        "8",
+                                        self.image_w,
                                         id="g-w",
                                         type="integer",
                                         validators=[
@@ -1612,7 +2141,7 @@ if TEXTUAL_AVAILABLE:
                                 with Vertical(classes="field narrow"):
                                     yield Label("Classes")
                                     yield Input(
-                                        "3",
+                                        self.classes_text,
                                         id="g-classes",
                                         type="integer",
                                         validators=[
@@ -1708,7 +2237,19 @@ if TEXTUAL_AVAILABLE:
             with Horizontal(id="bottom"):
                 yield Label("Output directory")
                 yield Input(self.outdir_text, id="outdir")
-                yield Button("Browse", id="browse")
+                yield Button(
+                    "Browse", id="browse", tooltip="Choose the output directory"
+                )
+                yield Button(
+                    "Open",
+                    id="open",
+                    tooltip="Open the network parameters from a JSON file (Ctrl+O)",
+                )
+                yield Button(
+                    "Save",
+                    id="save",
+                    tooltip="Save the network parameters to a JSON file (Ctrl+S)",
+                )
             yield Footer()
 
         def _make_stage_row(self, i):
@@ -1887,6 +2428,10 @@ if TEXTUAL_AVAILABLE:
             bid = event.button.id or ""
             if bid == "browse":
                 self.action_browse()
+            elif bid == "open":
+                self.action_open_layout()
+            elif bid == "save":
+                self.action_save_layout()
             elif bid == "generate":
                 self.action_generate()
             elif bid in ("add-conv", "add-pool", "add-dense"):
@@ -1965,6 +2510,119 @@ if TEXTUAL_AVAILABLE:
         def _set_outdir(self, path: str | None) -> None:
             if path:
                 self.query_one("#outdir", Input).value = path
+
+        # ---- layout files (JSON) -----------------------------------------------
+
+        def _picker_start(self):
+            """(folder, file name) the Open/Save dialogs start with."""
+            known = self.layout_path or self.save_default
+            if known:
+                return os.path.dirname(known), os.path.basename(known)
+            outdir = os.path.abspath(
+                os.path.expanduser(
+                    self.query_one("#outdir", Input).value.strip() or "."
+                )
+            )
+            return (
+                outdir if os.path.isdir(outdir) else os.getcwd()
+            ), DEFAULT_LAYOUT_FILE
+
+        def action_open_layout(self):
+            if isinstance(self.screen, ModalScreen):
+                return
+            directory, name = self._picker_start()
+            known = self.layout_path and os.path.isfile(self.layout_path)
+            self.push_screen(
+                FilePickerScreen("open", directory, name if known else ""),
+                self._open_chosen,
+            )
+
+        async def _open_chosen(self, path):
+            if not path:
+                return
+            try:
+                data = load_layout_file(path)
+                check_ui_limits(data)
+            except ValueError as exc:
+                self.notify(
+                    f"Could not open the layout: {exc}",
+                    severity="error",
+                    timeout=10,
+                    markup=False,
+                )
+                return
+            await self.load_layout(data)
+            self.layout_path = path
+            self._update_subtitle()
+            self.notify(f"Opened {path}", markup=False)
+
+        async def load_layout(self, data):
+            """Replace the whole form with a loaded layout."""
+            self._adopt(data)
+            # Rebuild the rows first: collect() reads the widgets back.
+            await self.rebuild_advanced_rows()
+            self.query_one("#g-color", Select).value = self.image_type
+            self.query_one("#g-h", Input).value = self.image_h
+            self.query_one("#g-w", Input).value = self.image_w
+            n_out = data["dense_layers"][-1][0]
+            if 2 <= n_out <= MAX_CLASSES:
+                self.query_one("#g-classes", Input).value = self.classes_text
+            self.query_one("#g-momentum", Input).value = self.momentum_text
+            self.query_one("#g-lr-decay", Input).value = self.lr_decay_text
+            self.query_one("#g-lr-mult", Input).value = self.lr_mult_text
+            self.schedule_preview()
+
+        def action_save_layout(self):
+            if isinstance(self.screen, ModalScreen):
+                return
+            params, errors = self.collect()
+            if errors:
+                self.notify(
+                    "Fix the highlighted fields before saving.", severity="error"
+                )
+                return
+            directory, name = self._picker_start()
+            self.push_screen(
+                FilePickerScreen("save", directory, name),
+                lambda path: self._save_chosen(params, path),
+            )
+
+        def _save_chosen(self, params, path):
+            if not path:
+                return
+            if os.path.exists(path) and path != self.layout_path:
+                self.push_screen(
+                    ConfirmOverwriteScreen(
+                        [os.path.basename(path)], f"{path} already exists. Replace it?"
+                    ),
+                    lambda ok: ok and self._write_layout(params, path),
+                )
+            else:
+                self._write_layout(params, path)
+
+        def _write_layout(self, params, path):
+            data = layout_to_dict(
+                params["input_shape"],
+                params["cnn_stages"],
+                params["dense_layers"],
+                params["momentum"],
+                params["lr_decay"],
+                params["lr_multiplier"],
+            )
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                save_layout_file(path, data)
+            except OSError as exc:
+                self.notify(
+                    f"Could not save the layout: {exc}",
+                    severity="error",
+                    timeout=10,
+                    markup=False,
+                )
+                return
+            self.layout_path = path
+            self._update_subtitle()
+            self.notify(f"Saved {path}", markup=False)
 
         def action_generate(self):
             params, errors = self.collect()
@@ -2249,7 +2907,9 @@ if TEXTUAL_AVAILABLE:
                 n_conv = sum(1 for s in params["stages"] if s["kind"] == "conv")
                 n_pool = sum(1 for s in params["stages"] if s["kind"] == "pool")
                 status.append("✔ ", style="bold green")
-                status.append("Ready: Ctrl+G generate, Ctrl+Q quit\n")
+                status.append(
+                    "Ready: Ctrl+G generate, Ctrl+O open, Ctrl+S save, Ctrl+Q quit\n"
+                )
                 status.append(f"Loss: {params['loss']} (from output activation)\n")
                 status.append(
                     f"Input {c_in}x{h_in}x{w_in} · {n_conv} conv, {n_pool} pool, "
@@ -2317,13 +2977,16 @@ if TEXTUAL_AVAILABLE:
 # -----------------------------------------------------------------------------
 
 
-def run_tui(args):
+def run_tui(args, loaded=None):
     app = CnnLayoutApp(
         momentum=args.momentum if args.momentum is not None else 0.0,
         lr_decay=args.lr_decay if args.lr_decay is not None else 1.0,
         lr_multiplier=(args.lr_multiplier if args.lr_multiplier is not None else 1.0),
         output_dir=args.output_dir,
         overwrite=args.overwrite,
+        initial=loaded,
+        layout_path=args.load,
+        save_default=args.save,
     )
     app.run()
     if app.last_messages:
@@ -2338,14 +3001,14 @@ def run_tui(args):
         print(app.exit_message)
 
 
-def tui_available():
+def tui_available(fallback="the shapes preset"):
     """True when the interactive UI can run; otherwise explain the fallback."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
     if not TEXTUAL_AVAILABLE:
         print(
             "Tip: 'pip install -r requirements.txt' enables the interactive UI. "
-            "Using the shapes preset.\n"
+            f"Using {fallback}.\n"
         )
         return False
     return True
@@ -2426,14 +3089,54 @@ def main():
         default=None,
         help="Recommended runtime lr_multiplier > 0 (default: preset value)",
     )
+    parser.add_argument(
+        "--load",
+        metavar="FILE",
+        help=(
+            "Read the network parameters from a JSON file (see --save). Opens the "
+            "interactive UI with them, or generates the C files directly when no "
+            "UI is available. --momentum, --lr-decay and --lr-multiplier override "
+            "the file."
+        ),
+    )
+    parser.add_argument(
+        "--save",
+        metavar="FILE",
+        help=(
+            "Write the network parameters to a JSON file when generating from the "
+            "command line or a text wizard. The interactive UI has a Save button; "
+            "with --save it suggests this path."
+        ),
+    )
     args = parser.parse_args()
 
-    modes = sum(bool(x) for x in (args.preset, args.cli, args.manual))
+    modes = sum(bool(x) for x in (args.preset, args.cli, args.manual, args.load))
     if modes > 1:
-        parser.error("choose only one of --preset, --cli/--wizard, --manual")
+        parser.error("choose only one of --preset, --cli/--wizard, --manual, --load")
 
-    if modes == 0 and tui_available():
-        run_tui(args)
+    loaded = None
+    if args.load:
+        try:
+            loaded = load_layout_file(args.load)
+        except ValueError as exc:
+            parser.error(str(exc))
+        # Options given explicitly on the command line win over the file.
+        if args.momentum is not None:
+            loaded["momentum"] = args.momentum
+        if args.lr_decay is not None:
+            loaded["lr_decay"] = args.lr_decay
+        if args.lr_multiplier is not None:
+            loaded["lr_multiplier"] = args.lr_multiplier
+
+    if (modes == 0 or loaded) and tui_available(
+        "the layout file" if loaded else "the shapes preset"
+    ):
+        if loaded:
+            try:
+                check_ui_limits(loaded)
+            except ValueError as exc:
+                parser.error(f"{args.load}: {exc}")
+        run_tui(args, loaded)
         return
 
     print("CNN Layout Generator (.h/.c)")
@@ -2456,6 +3159,14 @@ def main():
             lr_decay,
             lr_multiplier,
         ) = prompt_easy()
+    elif loaded:
+        input_shape = loaded["input_shape"]
+        cnn_stages = loaded["cnn_stages"]
+        dense_layers = loaded["dense_layers"]
+        momentum = loaded["momentum"]
+        lr_decay = loaded["lr_decay"]
+        lr_multiplier = loaded["lr_multiplier"]
+        print(f"CNN layout generator (file: {args.load})")
     else:
         preset_name = args.preset or "shapes"
         preset = PRESETS[preset_name]
@@ -2501,6 +3212,23 @@ def main():
     loss_type = recommend_loss(dense)
     for warning in plan_warnings(input_shape, stages, dense):
         print(f"Warning: {warning}")
+
+    if args.save:
+        try:
+            save_layout_file(
+                args.save,
+                layout_to_dict(
+                    input_shape,
+                    cnn_stages,
+                    dense_layers,
+                    momentum,
+                    lr_decay,
+                    lr_multiplier,
+                ),
+            )
+        except OSError as exc:
+            parser.error(f"could not write {args.save}: {exc}")
+        print(f"Network parameters saved to '{args.save}'.")
 
     header, source = render_files(
         input_shape, stages, dense, loss_type, lr_decay, lr_multiplier
