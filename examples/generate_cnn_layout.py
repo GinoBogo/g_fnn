@@ -135,11 +135,16 @@ MAX_NEURONS = 10000
 # Soft size threshold for the generated static float arrays.
 LARGE_LAYOUT_WARN_BYTES = 8 * 1024 * 1024
 
+
 NEXT_STEPS_C = [
     "  1) cnn_layout_t layout; cnn_layout_init(&layout);  /* applies training defaults */",
     "  2) layout.cnn.Init_Weights_Seeded(&layout.cnn, 0.0f, 1234u);",
     "  3) Train with layout.cnn.Step_* per sample; destroy with cnn_layout_destroy(&layout).",
 ]
+
+# -----------------------------------------------------------------------------
+# C templates
+# -----------------------------------------------------------------------------
 
 HEADER_H = """// -----------------------------------------------------------------------------
 // @file cnn_layout.h
@@ -166,6 +171,10 @@ HEADER_H = """// ---------------------------------------------------------------
 #define CNN_LAYOUT_LR_DECAY {lr_decay}f
 #define CNN_LAYOUT_LR_MULTIPLIER {lr_multiplier}f
 
+#ifdef __cplusplus
+extern "C" {{
+#endif
+
 // Layout bundle referencing static buffers in cnn_layout.c. Call
 // cnn_layout_init() once before use and cnn_layout_destroy() afterwards; do
 // not copy the bundle after initialization.
@@ -183,6 +192,10 @@ typedef struct cnn_layout_t {{
 bool cnn_layout_init(cnn_layout_t *layout);
 void cnn_layout_destroy(cnn_layout_t *layout);
 void cnn_layout_apply_training_defaults(cnn_layout_t *layout);
+
+#ifdef __cplusplus
+}}
+#endif
 
 #endif // CNN_LAYOUT_H
 
@@ -278,10 +291,11 @@ def _ask_pair(prompt, default=(3, 3), min_value=1):
         return pair
 
 
-def _ask_activation(prompt, choices, default):
-    choice_list = sorted(choices)
+def _ask_activation(prompt, default, choices, show_available=True, sort_choices=True):
+    choice_list = sorted(choices) if sort_choices else list(choices)
     default = default.upper()
-    print(f"  available: {', '.join(choice_list)}")
+    if show_available:
+        print(f"  available: {', '.join(choice_list)}")
     while True:
         raw = input(f"{prompt} [{default}]: ").strip().upper()
         if not raw:
@@ -687,7 +701,7 @@ def prompt_manual():
             "  Conv padding (same keeps the size)", ["same", "valid"], "same"
         )
         pad = (k[0] // 2, k[1] // 2) if pad_mode == "same" else (0, 0)
-        af = _ask_activation("  Conv activation", CONV_ACTIVATIONS, "GELU")
+        af = _ask_activation("  Conv activation", "GELU", CONV_ACTIVATIONS)
         lr = _ask_float("  Conv learning rate", 0.002, min_value=0.0)
         cnn_stages.append(
             {
@@ -707,10 +721,10 @@ def prompt_manual():
     print("\nDense head (classification)")
     hidden_neurons = _ask_int("Hidden dense neurons", min_value=1, default=16)
     hidden_af = _ask_activation(
-        "Hidden dense activation", DENSE_ACTIVATIONS - {"SOFTMAX"}, "GELU"
+        "Hidden dense activation", "GELU", DENSE_ACTIVATIONS - {"SOFTMAX"}
     )
     hidden_lr = _ask_float("Hidden dense learning rate", 0.005, min_value=0.0)
-    output_af = _ask_activation("Output activation", DENSE_ACTIVATIONS, "SOFTMAX")
+    output_af = _ask_activation("Output activation", "SOFTMAX", DENSE_ACTIVATIONS)
     output_lr = _ask_float("Output learning rate", 0.01, min_value=0.0)
     dense_layers = [
         (hidden_neurons, hidden_af, hidden_lr),
@@ -733,7 +747,16 @@ def prompt_manual():
 
 
 def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
-    """Return the complete cnn_layout.c source text."""
+    """Return the complete cnn_layout.c source text.
+
+    Unlike generate_mlp_layout.py, which fills a static template via
+    generate_data_arrays() / generate_linking_body() / generate_neuron_init(),
+    this generator emits C code imperatively. That is deliberate: the CNN file
+    needs per-stage shape math, conditional de_dx/de_dy wiring based on stage
+    index, a variable number of Create() calls, and dense resource bindings
+    derived from the dense list. Forcing it into a template makes it less
+    readable, not more.
+    """
     lines = [
         "// -----------------------------------------------------------------------------",
         "// @file cnn_layout.c",
@@ -1087,8 +1110,8 @@ def render_files(
     stages,
     dense,
     loss_type,
-    lr_decay,
-    lr_multiplier,
+    lr_decay=1.0,
+    lr_multiplier=1.0,
     date=None,
 ):
     """Return the complete cnn_layout.h and cnn_layout.c text."""

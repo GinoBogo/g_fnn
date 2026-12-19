@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 # /// script
 # requires-python = ">=3.9"
 # dependencies = [
@@ -98,12 +99,9 @@ AF_ARGS_INIT = {
 }
 
 
-NEXT_STEPS_C = [
-    "  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);",
-    "  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);",
-    "  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */",
-    "  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.",
-]
+MLP_HEADER_NAME = "mlp_layout.h"
+MLP_SOURCE_NAME = "mlp_layout.c"
+
 
 # Limits used by the interactive UI only (the command line is not restricted).
 MAX_HIDDEN_LAYERS = 16
@@ -112,6 +110,14 @@ MAX_NEURONS = 10000
 # Soft size threshold for the generated static float arrays.
 LARGE_LAYOUT_WARN_BYTES = 8 * 1024 * 1024
 
+
+NEXT_STEPS_C = [
+    "  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);",
+    "  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);",
+    "  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */",
+    "  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.",
+    "  5) Destroy with net.Destroy(&net) when the model is no longer needed.",
+]
 
 # -----------------------------------------------------------------------------
 # C templates
@@ -224,7 +230,7 @@ void mlp_layout_apply_training_defaults(g_mlp_t *net) {{
 # -----------------------------------------------------------------------------
 
 
-def suggest_hidden_sizes(n_inputs, n_outputs, n_hidden):
+def recommend_hidden_sizes(n_inputs, n_outputs, n_hidden):
     """Beginner-friendly hidden layer sizes for the given input/output sizes."""
     hidden = []
     for i in range(n_hidden):
@@ -483,12 +489,29 @@ def clang_format(path):
         return False
 
 
+def clang_format_text(text, filename):
+    """Return clang-formatted C text, or the original text when unavailable."""
+    if not clang_format_available():
+        return text
+    try:
+        result = subprocess.run(
+            ["clang-format", f"--assume-filename={filename}"],
+            input=text,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return text
+    return result.stdout or text
+
+
 def write_outputs(output_dir, header, source, overwrite=False):
     """Write mlp_layout.h/.c into output_dir. Returns the status lines to show."""
     messages = []
     for filename, text, kind in (
-        ("mlp_layout.h", header, "Header"),
-        ("mlp_layout.c", source, "Source"),
+        (MLP_HEADER_NAME, header, "Header"),
+        (MLP_SOURCE_NAME, source, "Source"),
     ):
         path = os.path.join(output_dir, filename)
         if os.path.exists(path) and not overwrite:
@@ -531,7 +554,7 @@ def _ask_int(prompt, min_value=1, default=None):
         return value
 
 
-def _ask_float(prompt, default, min_value=None, max_exclusive=None):
+def _ask_float(prompt, default, min_value=None, max_exclusive=None, min_exclusive=None):
     while True:
         raw = input(f"{prompt} [{default}]: ").strip()
         if not raw:
@@ -544,6 +567,9 @@ def _ask_float(prompt, default, min_value=None, max_exclusive=None):
                 continue
         if not math.isfinite(value):
             print("Please enter a finite number.")
+            continue
+        if min_exclusive is not None and value <= min_exclusive:
+            print(f"Please enter a value > {min_exclusive}.")
             continue
         if min_value is not None and value < min_value:
             print(f"Please enter a value >= {min_value}.")
@@ -565,15 +591,18 @@ def _ask_choice(prompt, choices, default):
         print(f"Please choose one of: {choices_str}.")
 
 
-def _ask_activation(prompt, default):
+def _ask_activation(prompt, default, choices, show_available=True, sort_choices=True):
+    choice_list = sorted(choices) if sort_choices else list(choices)
     default = default.upper()
+    if show_available:
+        print(f"  available: {', '.join(choice_list)}")
     while True:
         raw = input(f"{prompt} [{default}]: ").strip().upper()
         if not raw:
             return default
-        if raw in ACTIVATION_FUNCTIONS:
+        if raw in choices:
             return raw
-        print(f"Please choose one of: {', '.join(ACTIVATION_FUNCTIONS)}")
+        print(f"Please choose one of: {', '.join(choice_list)}")
 
 
 def prompt_easy(task_hint="classification"):
@@ -589,7 +618,7 @@ def prompt_easy(task_hint="classification"):
     )
     n_hidden = _ask_int("How many hidden layers?", min_value=0, default=1)
 
-    hidden = suggest_hidden_sizes(n_inputs, n_outputs, n_hidden)
+    hidden = recommend_hidden_sizes(n_inputs, n_outputs, n_hidden)
 
     layers = [n_inputs] + hidden + [n_outputs]
 
@@ -600,13 +629,23 @@ def prompt_easy(task_hint="classification"):
     activations = []
     for i in range(n_hidden):
         activations.append(
-            _ask_activation(f"Activation for hidden layer {i + 1}", HIDDEN_DEFAULT)
+            _ask_activation(
+                f"Activation for hidden layer {i + 1}",
+                HIDDEN_DEFAULT,
+                ACTIVATION_FUNCTIONS,
+                show_available=False,
+                sort_choices=False,
+            )
         )
 
     output_default = default_output_activation(task, n_outputs)
     activations.append(
         _ask_activation(
-            f"Activation for output layer ({n_outputs} outputs)", output_default
+            f"Activation for output layer ({n_outputs} outputs)",
+            output_default,
+            ACTIVATION_FUNCTIONS,
+            show_available=False,
+            sort_choices=False,
         )
     )
 
@@ -720,12 +759,16 @@ def _to_int(text):
         return None
 
 
-def _to_float(text):
+def _coerce_float(value):
     try:
-        value = float(str(text).strip())
-    except ValueError:
+        result = float(value)
+    except (TypeError, ValueError):
         return None
-    return value if math.isfinite(value) else None
+    return result if math.isfinite(result) else None
+
+
+def _to_float(text):
+    return _coerce_float(text)
 
 
 def _valid_neurons(text):
@@ -1228,7 +1271,7 @@ if TEXTUAL_AVAILABLE:
                 return
             n_in = _to_int(self.layer_rows[0]["neurons"]) or 4
             n_out = _to_int(self.layer_rows[-1]["neurons"]) or 3
-            suggested = suggest_hidden_sizes(n_in, n_out, count)
+            suggested = recommend_hidden_sizes(n_in, n_out, count)
             hidden = self.layer_rows[1:-1][:count]
             for k in range(len(hidden), count):
                 hidden.append(self._new_row(suggested[k], HIDDEN_DEFAULT))
@@ -1246,7 +1289,7 @@ if TEXTUAL_AVAILABLE:
                     "Enter valid input and output sizes first.", severity="warning"
                 )
                 return
-            sizes = suggest_hidden_sizes(n_in, n_out, len(self.layer_rows) - 2)
+            sizes = recommend_hidden_sizes(n_in, n_out, len(self.layer_rows) - 2)
             for row, size in zip(self.layer_rows[1:-1], sizes):
                 row["neurons"] = str(size)
                 row["act"] = HIDDEN_DEFAULT
@@ -1273,7 +1316,7 @@ if TEXTUAL_AVAILABLE:
             outdir = self.query_one("#outdir", Input).value.strip() or "."
             existing = [
                 name
-                for name in ("mlp_layout.h", "mlp_layout.c")
+                for name in (MLP_HEADER_NAME, MLP_SOURCE_NAME)
                 if os.path.exists(os.path.join(outdir, name))
             ]
             if existing and not self.overwrite_default:
@@ -1445,9 +1488,11 @@ if TEXTUAL_AVAILABLE:
                 dark = getattr(getattr(self, "current_theme", None), "dark", True)
                 theme = "monokai" if dark else "default"
                 background = self.get_css_variables().get("background", "#121212")
+                header_preview = clang_format_text(header, MLP_HEADER_NAME)
+                source_preview = clang_format_text(source, MLP_SOURCE_NAME)
                 hview.update(
                     Syntax(
-                        header,
+                        header_preview,
                         "c",
                         theme=theme,
                         line_numbers=True,
@@ -1456,7 +1501,7 @@ if TEXTUAL_AVAILABLE:
                 )
                 cview.update(
                     Syntax(
-                        source,
+                        source_preview,
                         "c",
                         theme=theme,
                         line_numbers=True,

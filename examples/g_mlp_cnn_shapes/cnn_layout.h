@@ -17,6 +17,10 @@
 #define CNN_INPUT_LEN  64
 #define CNN_OUTPUT_LEN 3
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Layout bundle referencing static buffers in cnn_layout.c. Call
 // cnn_layout_init() once before use and cnn_layout_destroy() afterwards; do
 // not copy the bundle after initialization.
@@ -33,6 +37,10 @@ typedef struct cnn_layout_t {
 
 bool cnn_layout_init(cnn_layout_t *layout);
 void cnn_layout_destroy(cnn_layout_t *layout);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif // CNN_LAYOUT_H
 
