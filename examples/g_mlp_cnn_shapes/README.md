@@ -31,8 +31,11 @@ stage objects, dense pages and input/target vector views). Regenerate it from
 this directory with:
 
 ```sh
-python3 ../generate_cnn_layout.py --output-dir .
+python3 ../generate_cnn_layout.py --preset shapes --output-dir .
 ```
+
+Add `--overwrite` to replace existing files (the generator refuses to replace
+them otherwise).
 
 ## Data
 

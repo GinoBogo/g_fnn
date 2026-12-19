@@ -1,14 +1,61 @@
 #!/usr/bin/env python3
 
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "textual>=8.2,<9",
+# ]
+# ///
+
 # @file generate_cnn_layout.py
 #
 # @date April, 2025
 # @author Gino Francesco Bogo
 
+from __future__ import annotations
+
 import argparse
 import datetime
+import math
 import os
+import shutil
 import subprocess
+import sys
+from typing import ClassVar
+
+# The interactive terminal UI is optional: it needs Textual (and Rich, which
+# comes with it). Install with `pip install -r requirements.txt`. Without it the
+# script still works through the command-line options and the text wizard.
+try:
+    from rich.syntax import Syntax
+    from rich.text import Text
+    from textual.app import App, ComposeResult
+    from textual.binding import Binding
+    from textual.containers import (
+        Horizontal,
+        ScrollableContainer,
+        Vertical,
+        VerticalScroll,
+    )
+    from textual.css.query import NoMatches
+    from textual.screen import ModalScreen
+    from textual.validation import Function
+    from textual.widgets import (
+        Button,
+        DirectoryTree,
+        Footer,
+        Header,
+        Input,
+        Label,
+        Select,
+        Static,
+        TabbedContent,
+        TabPane,
+    )
+
+    TEXTUAL_AVAILABLE = True
+except ImportError:
+    TEXTUAL_AVAILABLE = False
 
 # -----------------------------------------------------------------------------
 # Presets / defaults (shapes preset matches the original example layout)
@@ -18,9 +65,25 @@ PRESETS = {
     "shapes": {
         "input_shape": (1, 8, 8),
         "cnn_stages": [
-            {"kind": "conv", "out_c": 4, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+            {
+                "kind": "conv",
+                "out_c": 4,
+                "k": (3, 3),
+                "s": (1, 1),
+                "p": (1, 1),
+                "af": "GELU",
+                "lr": 0.002,
+            },
             {"kind": "pool", "k": (2, 2), "s": (2, 2)},
-            {"kind": "conv", "out_c": 8, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+            {
+                "kind": "conv",
+                "out_c": 8,
+                "k": (3, 3),
+                "s": (1, 1),
+                "p": (1, 1),
+                "af": "GELU",
+                "lr": 0.002,
+            },
             {"kind": "pool", "k": (2, 2), "s": (2, 2)},
         ],
         "dense_layers": [(16, "GELU", 0.005), (3, "SOFTMAX", 0.01)],
@@ -31,7 +94,16 @@ PRESETS = {
 }
 
 CONV_ACTIVATIONS = {
-    "LINEAR", "TANH", "RELU", "LEAKY_RELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID",
+    "LINEAR",
+    "TANH",
+    "RELU",
+    "LEAKY_RELU",
+    "SWISH",
+    "ELU",
+    "SOFTPLUS",
+    "GELU",
+    "HARD_SWISH",
+    "SIGMOID",
 }
 DENSE_ACTIVATIONS = CONV_ACTIVATIONS | {"PRELU", "SOFTMAX"}
 
@@ -49,6 +121,25 @@ AF_ARGS_INIT = {
     "SIGMOID": ("{0.0f}", 1),
     "SOFTMAX": ("{0.0f, 0.0f}", 2),
 }
+
+CNN_HEADER_NAME = "cnn_layout.h"
+CNN_SOURCE_NAME = "cnn_layout.c"
+
+# Limits used by the interactive UI only (the command line is not restricted).
+MAX_IMAGE_DIM = 1024
+MAX_CLASSES = 1000
+MAX_STAGES = 16
+MAX_DENSE = 8
+MAX_NEURONS = 10000
+
+# Soft size threshold for the generated static float arrays.
+LARGE_LAYOUT_WARN_BYTES = 8 * 1024 * 1024
+
+NEXT_STEPS_C = [
+    "  1) cnn_layout_t layout; cnn_layout_init(&layout);  /* applies training defaults */",
+    "  2) layout.cnn.Init_Weights_Seeded(&layout.cnn, 0.0f, 1234u);",
+    "  3) Train with layout.cnn.Step_* per sample; destroy with cnn_layout_destroy(&layout).",
+]
 
 HEADER_H = """// -----------------------------------------------------------------------------
 // @file cnn_layout.h
@@ -102,12 +193,31 @@ void cnn_layout_apply_training_defaults(cnn_layout_t *layout);
 
 def out_dim(size, kernel, padding, stride):
     """Return a convolution/pooling output dimension or raise ValueError."""
-    if size <= 0 or kernel <= 0 or padding < 0 or stride <= 0:
-        raise ValueError("Invalid geometry: sizes/stride must be > 0 and padding >= 0")
+    if size <= 0:
+        raise ValueError("input size must be positive")
+    if kernel <= 0 or stride <= 0:
+        raise ValueError("kernel and stride must be positive")
+    if padding < 0:
+        raise ValueError("padding cannot be negative")
     total = size + 2 * padding - kernel
     if total < 0:
-        raise ValueError("Kernel is larger than padded input")
+        raise ValueError(
+            f"kernel {kernel} is larger than the padded size "
+            f"{size + 2 * padding}; reduce the kernel or use 'same' padding"
+        )
     return (total // stride) + 1
+
+
+def _parse_pair(text):
+    raw = str(text).strip().lower().replace("×", "x").replace(",", "x")
+    parts = [p for p in raw.replace(" ", "x").split("x") if p]
+    if len(parts) != 2:
+        return None
+    try:
+        first, second = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    return first, second
 
 
 def _ask_int(prompt, min_value=1, default=None):
@@ -127,6 +237,60 @@ def _ask_int(prompt, min_value=1, default=None):
         return value
 
 
+def _ask_float(prompt, default, min_value=None, max_exclusive=None, min_exclusive=None):
+    while True:
+        raw = input(f"{prompt} [{default}]: ").strip()
+        if not raw:
+            value = float(default)
+        else:
+            try:
+                value = float(raw)
+            except ValueError:
+                print("Please enter a number.")
+                continue
+        if not math.isfinite(value):
+            print("Please enter a finite number.")
+            continue
+        if min_exclusive is not None and value <= min_exclusive:
+            print(f"Please enter a value > {min_exclusive}.")
+            continue
+        if min_value is not None and value < min_value:
+            print(f"Please enter a value >= {min_value}.")
+            continue
+        if max_exclusive is not None and value >= max_exclusive:
+            print(f"Please enter a value < {max_exclusive}.")
+            continue
+        return value
+
+
+def _ask_pair(prompt, default=(3, 3), min_value=1):
+    while True:
+        raw = input(f"{prompt} [{default[0]}x{default[1]}]: ").strip()
+        if not raw:
+            return default
+        pair = _parse_pair(raw)
+        if pair is None:
+            print("Please enter two whole numbers, e.g. 3x3.")
+            continue
+        if pair[0] < min_value or pair[1] < min_value:
+            print(f"Please enter values >= {min_value}.")
+            continue
+        return pair
+
+
+def _ask_activation(prompt, choices, default):
+    choice_list = sorted(choices)
+    default = default.upper()
+    print(f"  available: {', '.join(choice_list)}")
+    while True:
+        raw = input(f"{prompt} [{default}]: ").strip().upper()
+        if not raw:
+            return default
+        if raw in choices:
+            return raw
+        print(f"Please choose one of: {', '.join(choice_list)}")
+
+
 def _ask_choice(prompt, choices, default):
     choices_str = "/".join(choices)
     while True:
@@ -138,15 +302,53 @@ def _ask_choice(prompt, choices, default):
         print(f"Please choose one of: {choices_str}.")
 
 
+def _coerce_float(value):
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _coerce_positive_int(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 and number == value else None
+
+
 def recommend_loss(dense_layers):
-    return "LOSS_CROSS_ENTROPY" if dense_layers and dense_layers[-1][1] == "SOFTMAX" else "LOSS_MSE"
+    if not dense_layers:
+        return "LOSS_MSE"
+    last = dense_layers[-1]
+    af = last.get("af") if isinstance(last, dict) else last[1]
+    return "LOSS_CROSS_ENTROPY" if str(af).upper() == "SOFTMAX" else "LOSS_MSE"
 
 
-def build_plan(input_shape, cnn_stages, dense_layers, momentum=0.0, lr_decay=1.0, lr_multiplier=1.0):
+def build_plan(
+    input_shape, cnn_stages, dense_layers, momentum=0.0, lr_decay=1.0, lr_multiplier=1.0
+):
     """Derive all shapes, buffer sizes and checks for a topology."""
     shape = tuple(input_shape)
     if len(shape) != 3 or any(v <= 0 for v in shape):
-        raise ValueError("Input shape must be C,H,W with positive values")
+        raise ValueError(
+            "Input shape must be C,H,W with positive values (for example 1x8x8)."
+        )
+
+    base_momentum = _coerce_float(momentum)
+    if base_momentum is None or not 0 <= base_momentum < 1:
+        raise ValueError(
+            "Momentum must be a finite number from 0 up to (not including) 1."
+        )
+    base_lr_decay = _coerce_float(lr_decay)
+    if base_lr_decay is None or base_lr_decay <= 0:
+        raise ValueError("LR decay must be a finite number greater than 0.")
+    base_lr_multiplier = _coerce_float(lr_multiplier)
+    if base_lr_multiplier is None or base_lr_multiplier <= 0:
+        raise ValueError("LR multiplier must be a finite number greater than 0.")
 
     stages = []
     conv_index = 0
@@ -158,101 +360,288 @@ def build_plan(input_shape, cnn_stages, dense_layers, momentum=0.0, lr_decay=1.0
         sh, sw = spec["s"]
 
         if spec["kind"] == "conv":
-            out_c = spec["out_c"]
+            name = f"CONV{conv_index + 1}"
+            out_c = _coerce_positive_int(spec.get("out_c"))
+            if out_c is None:
+                raise ValueError(
+                    f"{name}: number of filters must be a whole number of at least 1."
+                )
             ph, pw = spec["p"]
-            af = spec["af"].upper()
+            af = str(spec["af"]).upper()
             if af not in CONV_ACTIVATIONS:
-                raise ValueError(f"Unsupported conv activation: {af}")
-            out_h = out_dim(in_h, kh, ph, sh)
-            out_w = out_dim(in_w, kw, pw, sw)
-            if out_c <= 0:
-                raise ValueError("Conv output channels must be positive")
+                raise ValueError(f"{name}: unsupported activation '{af}'.")
+            try:
+                out_h = out_dim(in_h, kh, ph, sh)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}.") from None
+            try:
+                out_w = out_dim(in_w, kw, pw, sw)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}.") from None
+            lr = _coerce_float(spec.get("lr"))
+            if lr is None or lr < 0:
+                raise ValueError(f"{name}: learning rate must be finite and >= 0.")
+            stage_momentum = _coerce_float(spec.get("momentum", base_momentum))
+            if stage_momentum is None or not 0 <= stage_momentum < 1:
+                raise ValueError(f"{name}: momentum must be finite and in [0, 1).")
+            stage_decay = _coerce_float(spec.get("lr_decay", base_lr_decay))
+            if stage_decay is None or stage_decay <= 0:
+                raise ValueError(f"{name}: LR decay must be finite and > 0.")
+            stage_multiplier = _coerce_float(
+                spec.get("lr_multiplier", base_lr_multiplier)
+            )
+            if stage_multiplier is None or stage_multiplier <= 0:
+                raise ValueError(f"{name}: LR multiplier must be finite and > 0.")
             stage = {
-                "kind": "conv", "index": conv_index, "name": f"CONV{conv_index + 1}",
-                "in_shape": shape, "out_shape": (out_c, out_h, out_w),
-                "kh": kh, "kw": kw, "sh": sh, "sw": sw, "ph": ph, "pw": pw,
-                "af": af, "lr": float(spec["lr"]), "momentum": float(spec.get("momentum", momentum)),
-                "lr_decay": float(spec.get("lr_decay", lr_decay)), "lr_multiplier": float(spec.get("lr_multiplier", lr_multiplier)),
-                "w_len": out_c * in_c * kh * kw, "b_len": out_c,
+                "kind": "conv",
+                "index": conv_index,
+                "name": name,
+                "in_shape": shape,
+                "out_shape": (out_c, out_h, out_w),
+                "kh": kh,
+                "kw": kw,
+                "sh": sh,
+                "sw": sw,
+                "ph": ph,
+                "pw": pw,
+                "af": af,
+                "lr": lr,
+                "momentum": stage_momentum,
+                "lr_decay": stage_decay,
+                "lr_multiplier": stage_multiplier,
+                "w_len": out_c * in_c * kh * kw,
+                "b_len": out_c,
             }
             conv_index += 1
         elif spec["kind"] == "pool":
+            name = f"POOL{pool_index + 1}"
             if spec.get("p", (0, 0)) != (0, 0):
-                raise ValueError("Pooling does not support padding")
-            out_h = out_dim(in_h, kh, 0, sh)
-            out_w = out_dim(in_w, kw, 0, sw)
+                raise ValueError(f"{name}: pooling does not support padding.")
+            if kh > in_h or kw > in_w:
+                raise ValueError(
+                    f"{name}: max pool {kh}x{kw} does not fit in the "
+                    f"{in_h}x{in_w} input; reduce the pool window or use a larger image."
+                )
+            try:
+                out_h = out_dim(in_h, kh, 0, sh)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}.") from None
+            try:
+                out_w = out_dim(in_w, kw, 0, sw)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}.") from None
             stage = {
-                "kind": "pool", "index": pool_index, "name": f"POOL{pool_index + 1}",
-                "in_shape": shape, "out_shape": (in_c, out_h, out_w),
-                "kh": kh, "kw": kw, "sh": sh, "sw": sw, "p_len": in_c * out_h * out_w,
+                "kind": "pool",
+                "index": pool_index,
+                "name": name,
+                "in_shape": shape,
+                "out_shape": (in_c, out_h, out_w),
+                "kh": kh,
+                "kw": kw,
+                "sh": sh,
+                "sw": sw,
+                "p_len": in_c * out_h * out_w,
             }
             pool_index += 1
         else:
-            raise ValueError(f"Unknown stage kind: {spec['kind']}")
+            raise ValueError(f"Unknown CNN stage kind: {spec.get('kind')}.")
 
         stages.append(stage)
         shape = stage["out_shape"]
 
     if not stages:
-        raise ValueError("At least one stage is required")
+        raise ValueError("Add at least one CNN stage (conv or pool).")
+    if len(dense_layers) < 2:
+        raise ValueError(
+            "Dense head needs at least two layers: one hidden layer and one output layer."
+        )
 
     dense = []
     dense_in = shape[0] * shape[1] * shape[2]
-    for item in dense_layers:
-        neurons, af, lr = item[0], item[1].upper(), float(item[2])
-        mom = float(item[3]) if len(item) > 3 else float(momentum)
-        if neurons <= 0:
-            raise ValueError("Dense width must be positive")
+    for di, item in enumerate(dense_layers):
+        where = (
+            "Output dense layer"
+            if di == len(dense_layers) - 1
+            else f"Hidden dense layer {di + 1}"
+        )
+        neurons = _coerce_positive_int(item[0])
+        if neurons is None:
+            raise ValueError(f"{where}: neurons must be a whole number of at least 1.")
+        af = str(item[1]).upper()
         if af not in DENSE_ACTIVATIONS:
-            raise ValueError(f"Unsupported dense activation: {af}")
+            raise ValueError(f"{where}: unsupported activation '{af}'.")
+        lr = _coerce_float(item[2])
+        if lr is None or lr < 0:
+            raise ValueError(f"{where}: learning rate must be finite and >= 0.")
+        mom = _coerce_float(item[3]) if len(item) > 3 else base_momentum
+        if mom is None or not 0 <= mom < 1:
+            raise ValueError(f"{where}: momentum must be finite and in [0, 1).")
         af_args_init, af_args_len = AF_ARGS_INIT[af]
-        dense.append({
-            "neurons": neurons, "in_len": dense_in, "af": af, "lr": lr, "momentum": mom,
-            "af_args_init": af_args_init, "af_args_len": af_args_len,
-        })
+        dense.append(
+            {
+                "neurons": neurons,
+                "in_len": dense_in,
+                "af": af,
+                "lr": lr,
+                "momentum": mom,
+                "af_args_init": af_args_init,
+                "af_args_len": af_args_len,
+            }
+        )
         dense_in = neurons
-
-    if len(dense) < 2:
-        raise ValueError("Dense head needs at least two pages")
 
     return stages, dense, shape
 
 
-def prompt_easy():
-    print("\nEasy setup (recommended for beginners)")
-    print("I will propose a small CNN layout for image classification.\n")
-    color = _ask_choice("Image type", ["grayscale", "color"], "grayscale")
-    h = _ask_int("Image height (pixels)", min_value=4, default=8)
-    w = _ask_int("Image width (pixels)", min_value=4, default=8)
-    n_classes = _ask_int("How many classes?", min_value=2, default=3)
-    complexity = _ask_choice("Network size", ["small", "medium"], "small")
-
-    c_in = 1 if color == "grayscale" else 3
-    input_shape = (c_in, h, w)
-    filters1 = 4 if complexity == "small" else 8
-    filters2 = 8 if complexity == "small" else 16
-    dense_hidden = 16 if complexity == "small" else 32
+def recommend_topology(image_type, height, width, n_classes, complexity="small"):
+    """Return a safe (input_shape, cnn_stages, dense_layers) recommendation."""
+    c_in = 1 if image_type == "grayscale" else 3
+    input_shape = (c_in, height, width)
+    if complexity == "large":
+        filters1, filters2, dense_hidden = 16, 32, 64
+    elif complexity == "medium":
+        filters1, filters2, dense_hidden = 8, 16, 32
+    else:
+        complexity = "small"
+        filters1, filters2, dense_hidden = 4, 8, 16
 
     cnn_stages = [
-        {"kind": "conv", "out_c": filters1, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+        {
+            "kind": "conv",
+            "out_c": filters1,
+            "k": (3, 3),
+            "s": (1, 1),
+            "p": (1, 1),
+            "af": "GELU",
+            "lr": 0.002,
+        },
         {"kind": "pool", "k": (2, 2), "s": (2, 2)},
-        {"kind": "conv", "out_c": filters2, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+        {
+            "kind": "conv",
+            "out_c": filters2,
+            "k": (3, 3),
+            "s": (1, 1),
+            "p": (1, 1),
+            "af": "GELU",
+            "lr": 0.002,
+        },
         {"kind": "pool", "k": (2, 2), "s": (2, 2)},
     ]
     dense_layers = [(dense_hidden, "GELU", 0.005), (n_classes, "SOFTMAX", 0.01)]
 
-    # Validate geometry early and fall back to a smaller config if needed.
     try:
         build_plan(input_shape, cnn_stages, dense_layers)
-    except Exception as e:
-        print(f"\nThe medium layout does not fit this image size ({e}).")
-        print("Falling back to a smaller layout.")
+    except ValueError:
         cnn_stages = [
-            {"kind": "conv", "out_c": 4, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+            {
+                "kind": "conv",
+                "out_c": 4,
+                "k": (3, 3),
+                "s": (1, 1),
+                "p": (1, 1),
+                "af": "GELU",
+                "lr": 0.002,
+            },
             {"kind": "pool", "k": (2, 2), "s": (2, 2)},
         ]
         dense_layers = [(16, "GELU", 0.005), (n_classes, "SOFTMAX", 0.01)]
-        build_plan(input_shape, cnn_stages, dense_layers)  # will raise if still invalid
+        build_plan(input_shape, cnn_stages, dense_layers)
+    return input_shape, cnn_stages, dense_layers
+
+
+def estimate_cnn_bytes(input_shape, stages, dense):
+    """Rough size of the static arrays the generated code declares."""
+    total = input_shape[0] * input_shape[1] * input_shape[2]
+    for stage in stages:
+        shp = stage["out_shape"]
+        n_out = shp[0] * shp[1] * shp[2]
+        if stage["kind"] == "conv":
+            af_len = AF_ARGS_INIT[stage["af"]][1]
+            total += stage["w_len"] + stage["b_len"] + 4 * n_out + af_len
+        else:
+            total += 2 * n_out + stage["p_len"]
+    for layer in dense:
+        weights = layer["neurons"] * (layer["in_len"] + 1)
+        total += 2 * weights + 5 * layer["neurons"] + layer["af_args_len"]
+    total += dense[-1]["neurons"] if dense else 0  # OUT_YT
+    return total * 4
+
+
+def plan_warnings(input_shape, stages, dense):
+    """Return plain-language warnings for a validated CNN plan."""
+    warnings = []
+    last_af = dense[-1]["af"] if dense else "LINEAR"
+    if last_af != "SOFTMAX":
+        warnings.append(
+            f"Output activation is {last_af}; classification usually uses SOFTMAX with cross-entropy."
+        )
+    if any(layer["af"] == "SOFTMAX" for layer in dense[:-1]):
+        warnings.append("SOFTMAX is normally used only on the output layer.")
+    size = estimate_cnn_bytes(input_shape, stages, dense)
+    if size > LARGE_LAYOUT_WARN_BYTES:
+        warnings.append(
+            f"Layout declares about {size / (1024 * 1024):.1f} MiB of static "
+            "float data; confirm this fits your target."
+        )
+    return warnings
+
+
+def render_cnn_network(input_shape, stages, dense):
+    """Draw the CNN as a compact flow with shapes and key settings."""
+    text = Text()
+    c_in, h_in, w_in = input_shape
+    text.append("INPUT", style="bold green")
+    text.append(f"  {c_in}x{h_in}x{w_in}\n", style="bold green")
+
+    for stage in stages:
+        out_c, out_h, out_w = stage["out_shape"]
+        text.append("  ───▶ ", style="dim")
+        if stage["kind"] == "conv":
+            pad = "same" if stage["ph"] == stage["kh"] // 2 else "valid"
+            text.append(stage["name"], style="bold cyan")
+            text.append(f"  {out_c}x{out_h}x{out_w}", style="bold")
+            text.append(
+                f"   conv {stage['kh']}x{stage['kw']}, stride "
+                f"{stage['sh']}x{stage['sw']}, pad {pad}, "
+                f"{stage['af']}, lr {stage['lr']}\n",
+                style="dim",
+            )
+        else:
+            text.append(stage["name"], style="bold yellow")
+            text.append(f"  {out_c}x{out_h}x{out_w}", style="bold")
+            text.append(
+                f"   max pool {stage['kh']}x{stage['kw']}, stride "
+                f"{stage['sh']}x{stage['sw']}\n",
+                style="dim",
+            )
+
+    last = len(dense) - 1
+    for n, layer in enumerate(dense):
+        text.append("  ───▶ ", style="dim")
+        color = "magenta" if n == last else "green"
+        label = "OUTPUT" if n == last else f"DENSE{n}"
+        text.append(label, style=f"bold {color}")
+        text.append(f"  {layer['neurons']}", style="bold")
+        text.append(
+            f"   dense {layer['in_len']} -> {layer['neurons']}, "
+            f"{layer['af']}, lr {layer['lr']}\n",
+            style="dim",
+        )
+    return text
+
+
+def prompt_easy():
+    print("\nEasy setup (recommended for beginners)")
+    print("Answer a few questions and I will propose a suitable CNN layout.\n")
+    color = _ask_choice("Image type", ["grayscale", "color"], "grayscale")
+    h = _ask_int("Image height (pixels)", min_value=4, default=8)
+    w = _ask_int("Image width (pixels)", min_value=4, default=8)
+    n_classes = _ask_int("How many classes?", min_value=2, default=3)
+    complexity = _ask_choice("Network size", ["small", "medium", "large"], "small")
+
+    input_shape, cnn_stages, dense_layers = recommend_topology(
+        color, h, w, n_classes, complexity
+    )
 
     print("\nProposed layout:")
     print(f"  input:  {input_shape[0]}x{input_shape[1]}x{input_shape[2]}")
@@ -261,14 +650,86 @@ def prompt_easy():
             print(f"  conv:   {s['out_c']} filters, {s['k'][0]}x{s['k'][1]}, {s['af']}")
         else:
             print(f"  pool:   {s['k'][0]}x{s['k'][1]}")
-    for n, d in dense_layers:
+    for n, d, *_ in dense_layers:
         print(f"  dense:  {n} ({d})")
     print("  note: SOFTMAX output + CROSS_ENTROPY loss is recommended.")
 
     if _ask_choice("Use this proposal?", ["y", "n"], "y") != "y":
-        raise SystemExit("Cancelled. Re-run with --preset shapes or --help for options.")
+        print("\nSwitching to manual setup.\n")
+        return prompt_manual()
 
     return input_shape, cnn_stages, dense_layers, 0.0, 1.0, 1.0
+
+
+def prompt_manual():
+    """Detailed prompts for an explicit CNN topology."""
+    print("\nManual setup (detailed)")
+    print("Press Enter to accept the default shown in brackets.\n")
+
+    color = _ask_choice("Image type", ["grayscale", "color"], "grayscale")
+    h = _ask_int("Image height (pixels)", min_value=4, default=8)
+    w = _ask_int("Image width (pixels)", min_value=4, default=8)
+    n_classes = _ask_int("Number of output classes", min_value=2, default=3)
+    n_blocks = _ask_int(
+        "How many conv+pool blocks? (each block is one conv followed by one pool)",
+        min_value=1,
+        default=2,
+    )
+
+    cnn_stages = []
+    for block in range(n_blocks):
+        print(f"\nBlock {block + 1}")
+        default_filters = 4 * (2 ** min(block, 2))
+        out_c = _ask_int("  Conv filters", min_value=1, default=default_filters)
+        k = _ask_pair("  Conv kernel (HxW)", default=(3, 3), min_value=1)
+        s = _ask_pair("  Conv stride (HxW)", default=(1, 1), min_value=1)
+        pad_mode = _ask_choice(
+            "  Conv padding (same keeps the size)", ["same", "valid"], "same"
+        )
+        pad = (k[0] // 2, k[1] // 2) if pad_mode == "same" else (0, 0)
+        af = _ask_activation("  Conv activation", CONV_ACTIVATIONS, "GELU")
+        lr = _ask_float("  Conv learning rate", 0.002, min_value=0.0)
+        cnn_stages.append(
+            {
+                "kind": "conv",
+                "out_c": out_c,
+                "k": k,
+                "s": s,
+                "p": pad,
+                "af": af,
+                "lr": lr,
+            }
+        )
+        pool_k = _ask_pair("  Pool kernel (HxW)", default=(2, 2), min_value=1)
+        pool_s = _ask_pair("  Pool stride (HxW)", default=(2, 2), min_value=1)
+        cnn_stages.append({"kind": "pool", "k": pool_k, "s": pool_s})
+
+    print("\nDense head (classification)")
+    hidden_neurons = _ask_int("Hidden dense neurons", min_value=1, default=16)
+    hidden_af = _ask_activation(
+        "Hidden dense activation", DENSE_ACTIVATIONS - {"SOFTMAX"}, "GELU"
+    )
+    hidden_lr = _ask_float("Hidden dense learning rate", 0.005, min_value=0.0)
+    output_af = _ask_activation("Output activation", DENSE_ACTIVATIONS, "SOFTMAX")
+    output_lr = _ask_float("Output learning rate", 0.01, min_value=0.0)
+    dense_layers = [
+        (hidden_neurons, hidden_af, hidden_lr),
+        (n_classes, output_af, output_lr),
+    ]
+
+    print("\nTraining defaults")
+    momentum = _ask_float(
+        "Momentum (0 = off, common 0.8-0.9)",
+        0.0,
+        min_value=0.0,
+        max_exclusive=1.0,
+    )
+    lr_decay = _ask_float("LR decay (1 = constant)", 1.0, min_exclusive=0.0)
+    lr_multiplier = _ask_float("LR multiplier (1 = unchanged)", 1.0, min_exclusive=0.0)
+
+    c_in = 1 if color == "grayscale" else 3
+    input_shape = (c_in, h, w)
+    return input_shape, cnn_stages, dense_layers, momentum, lr_decay, lr_multiplier
 
 
 def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
@@ -311,7 +772,9 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             lines.append(f"static float {name}_Y[{n_out}] = {{0.0f}};")
             lines.append(f"static float {name}_dY_dZ[{n_out}] = {{0.0f}};")
             af_args_init, af_args_len = AF_ARGS_INIT[stage["af"]]
-            lines.append(f"static float {name}_AF_ARGS[{af_args_len}] = {af_args_init};")
+            lines.append(
+                f"static float {name}_AF_ARGS[{af_args_len}] = {af_args_init};"
+            )
         else:
             lines.append(f"// CNN stage {n + 1}: pool ({name})")
             lines.append(f"static float {name}_Y[{n_out}] = {{0.0f}};")
@@ -327,17 +790,23 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
         name = f"D{n}"
         layer_kind = "output" if n == len(dense) - 1 else "hidden"
         lines.append(f"// Dense layer {n}: {layer_kind} layer")
-        lines.append(f"static float {name}_W[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};")
+        lines.append(
+            f"static float {name}_W[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};"
+        )
         lines.append(f"static float {name}_Z[{layer['neurons']}] = {{0.0f}};")
         lines.append(f"static float {name}_Y[{layer['neurons']}] = {{0.0f}};")
         lines.append(f"static float {name}_dY_dZ[{layer['neurons']}] = {{0.0f}};")
         lines.append(f"static float {name}_dE_dY[{layer['neurons']}] = {{0.0f}};")
-        lines.append(f"static float {name}_AF_ARGS[{layer['af_args_len']}] = {layer['af_args_init']};")
+        lines.append(
+            f"static float {name}_AF_ARGS[{layer['af_args_len']}] = {layer['af_args_init']};"
+        )
         lines.append(f"static float {name}_LR = {layer['lr']}f;")
         lines.append(f"static float {name}_MOMENTUM = {layer['momentum']}f;")
         lines.append(f"static const g_act_func_type_t {name}_AF_TYPE = {layer['af']};")
         lines.append(f"static g_neuron_t {name}_NEURONS[{layer['neurons']}] = {{0}};")
-        lines.append(f"static float {name}_V[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};")
+        lines.append(
+            f"static float {name}_V[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};"
+        )
         lines.append("")
 
     lines.append("// Caller-owned dense resources (layers + neuron descriptors)")
@@ -355,20 +824,22 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
     lines.append(f"static g_page_t PAGE[{len(dense)}];")
     lines.append("")
 
-    lines.extend([
-        "// -----------------------------------------------------------------------------",
-        "",
-        "bool cnn_layout_init(cnn_layout_t *layout) {",
-        "    if (layout == NULL) {",
-        "        return false;",
-        "    }",
-        "",
-        "    memset(layout, 0, sizeof(*layout));",
-        "",
-        f"    layout->conv_len   = {sum(1 for s in stages if s['kind'] == 'conv')};",
-        f"    layout->stages_len = {len(stages)};",
-        "",
-    ])
+    lines.extend(
+        [
+            "// -----------------------------------------------------------------------------",
+            "",
+            "bool cnn_layout_init(cnn_layout_t *layout) {",
+            "    if (layout == NULL) {",
+            "        return false;",
+            "    }",
+            "",
+            "    memset(layout, 0, sizeof(*layout));",
+            "",
+            f"    layout->conv_len   = {sum(1 for s in stages if s['kind'] == 'conv')};",
+            f"    layout->stages_len = {len(stages)};",
+            "",
+        ]
+    )
 
     for n in range(len([s for s in stages if s["kind"] == "conv"])):
         lines.append(f"    g_conv_vtable(&layout->conv[{n}]);")
@@ -388,7 +859,9 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
 
         if stage["kind"] == "conv":
             target = f"layout->conv[{conv_n}]"
-            lines.append(f"    // {name}: {prev_shape[0]}x{prev_shape[1]}x{prev_shape[2]} -> {out_c}x{out_h}x{out_w}")
+            lines.append(
+                f"    // {name}: {prev_shape[0]}x{prev_shape[1]}x{prev_shape[2]} -> {out_c}x{out_h}x{out_w}"
+            )
             lines.append(f"    {target}.l_id = {n};")
             lines.append(f"    {target}.in_c = {in_c};")
             lines.append(f"    {target}.in_h = {in_h};")
@@ -400,17 +873,33 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             lines.append(f"    {target}.sw = {stage['sw']};")
             lines.append(f"    {target}.ph = {stage['ph']};")
             lines.append(f"    {target}.pw = {stage['pw']};")
-            lines.append(f"    {target}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};")
-            lines.append(f"    {target}.z = (f_tensor_t){{{name}_Z, {out_c}, {out_h}, {out_w}}};")
-            lines.append(f"    {target}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};")
-            lines.append(f"    {target}.dy_dz = (f_tensor_t){{{name}_dY_dZ, {out_c}, {out_h}, {out_w}}};")
-            lines.append(f"    {target}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};")
+            lines.append(
+                f"    {target}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};"
+            )
+            lines.append(
+                f"    {target}.z = (f_tensor_t){{{name}_Z, {out_c}, {out_h}, {out_w}}};"
+            )
+            lines.append(
+                f"    {target}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};"
+            )
+            lines.append(
+                f"    {target}.dy_dz = (f_tensor_t){{{name}_dY_dZ, {out_c}, {out_h}, {out_w}}};"
+            )
+            lines.append(
+                f"    {target}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};"
+            )
             if n == 0:
                 lines.append(f"    {target}.de_dx = (f_tensor_t){{NULL, 0, 0, 0}};")
             else:
-                lines.append(f"    {target}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};")
-            lines.append(f"    {target}.w = (f_vector_t){{{name}_W, SIZEOF({name}_W)}};")
-            lines.append(f"    {target}.b = (f_vector_t){{{name}_B, SIZEOF({name}_B)}};")
+                lines.append(
+                    f"    {target}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};"
+                )
+            lines.append(
+                f"    {target}.w = (f_vector_t){{{name}_W, SIZEOF({name}_W)}};"
+            )
+            lines.append(
+                f"    {target}.b = (f_vector_t){{{name}_B, SIZEOF({name}_B)}};"
+            )
             lines.append(f"    {target}.af_type = {stage['af']};")
             lines.append(f"    {target}.af_args.ptr = {name}_AF_ARGS;")
             lines.append(f"    {target}.af_args.len = SIZEOF({name}_AF_ARGS);")
@@ -423,7 +912,9 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             lines.append("")
             conv_n += 1
         else:
-            lines.append(f"    // {name}: {in_c}x{in_h}x{in_w} -> {out_c}x{out_h}x{out_w}")
+            lines.append(
+                f"    // {name}: {in_c}x{in_h}x{in_w} -> {out_c}x{out_h}x{out_w}"
+            )
             lines.append(f"    {name}.l_id = {n};")
             lines.append(f"    {name}.in_c = {in_c};")
             lines.append(f"    {name}.in_h = {in_h};")
@@ -432,13 +923,21 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             lines.append(f"    {name}.kw = {stage['kw']};")
             lines.append(f"    {name}.sh = {stage['sh']};")
             lines.append(f"    {name}.sw = {stage['sw']};")
-            lines.append(f"    {name}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};")
-            lines.append(f"    {name}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};")
-            lines.append(f"    {name}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};")
+            lines.append(
+                f"    {name}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};"
+            )
+            lines.append(
+                f"    {name}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};"
+            )
+            lines.append(
+                f"    {name}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};"
+            )
             if n == 0:
                 lines.append(f"    {name}.de_dx = (f_tensor_t){{NULL, 0, 0, 0}};")
             else:
-                lines.append(f"    {name}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};")
+                lines.append(
+                    f"    {name}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};"
+                )
             lines.append(f"    {name}.argmax = {name}_ARGMAX;")
             lines.append("")
 
@@ -449,16 +948,20 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
     for n, stage in enumerate(stages):
         if stage["kind"] == "conv":
             c_n = sum(1 for s in stages[:n] if s["kind"] == "conv")
-            lines.append(f"    ok = ok && layout->conv[{c_n}].Create(&layout->conv[{c_n}]);")
+            lines.append(
+                f"    ok = ok && layout->conv[{c_n}].Create(&layout->conv[{c_n}]);"
+            )
         else:
             lines.append(f"    ok = ok && {stage['name']}.Create(&{stage['name']});")
-    lines.extend([
-        "    if (!ok) {",
-        "        cnn_layout_destroy(layout);",
-        "        return false;",
-        "    }",
-        "",
-    ])
+    lines.extend(
+        [
+            "    if (!ok) {",
+            "        cnn_layout_destroy(layout);",
+            "        return false;",
+            "    }",
+            "",
+        ]
+    )
 
     lines.append("    // Dense (FNN) pages")
     lines.append("")
@@ -515,30 +1018,32 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
         lines.append(f"    DENSE_NEURONS[{d_n}].len = SIZEOF(D{d_n}_NEURONS);")
     lines.append("")
 
-    lines.extend([
-        "",
-        "    g_cnn_vtable(&layout->cnn);",
-        "    layout->cnn.dense_resources.layers     = DENSE_LAYERS;",
-        "    layout->cnn.dense_resources.neurons    = DENSE_NEURONS;",
-        f"    layout->cnn.dense_resources.layers_len = {len(dense)};",
-        "    if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {",
-        "        cnn_layout_destroy(layout);",
-        "        return false;",
-        "    }",
-        "",
-        "    cnn_layout_apply_training_defaults(layout);",
-        "    return true;",
-        "}",
-        "",
-        "void cnn_layout_destroy(cnn_layout_t *layout) {",
-        "    if (layout == NULL) {",
-        "        return;",
-        "    }",
-        "",
-        "    if (layout->cnn.Destroy != NULL) {",
-        "        layout->cnn.Destroy(&layout->cnn);",
-        "    }",
-    ])
+    lines.extend(
+        [
+            "",
+            "    g_cnn_vtable(&layout->cnn);",
+            "    layout->cnn.dense_resources.layers     = DENSE_LAYERS;",
+            "    layout->cnn.dense_resources.neurons    = DENSE_NEURONS;",
+            f"    layout->cnn.dense_resources.layers_len = {len(dense)};",
+            "    if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {",
+            "        cnn_layout_destroy(layout);",
+            "        return false;",
+            "    }",
+            "",
+            "    cnn_layout_apply_training_defaults(layout);",
+            "    return true;",
+            "}",
+            "",
+            "void cnn_layout_destroy(cnn_layout_t *layout) {",
+            "    if (layout == NULL) {",
+            "        return;",
+            "    }",
+            "",
+            "    if (layout->cnn.Destroy != NULL) {",
+            "        layout->cnn.Destroy(&layout->cnn);",
+            "    }",
+        ]
+    )
     for n in range(len([s for s in stages if s["kind"] == "conv"])):
         lines.append(f"    if (layout->conv[{n}].Destroy != NULL) {{")
         lines.append(f"        layout->conv[{n}].Destroy(&layout->conv[{n}]);")
@@ -548,56 +1053,1377 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             lines.append(f"    if ({stage['name']}.Destroy != NULL) {{")
             lines.append(f"        {stage['name']}.Destroy(&{stage['name']});")
             lines.append("    }")
-    lines.extend([
-        "",
-        "    memset(layout, 0, sizeof(*layout));",
-        "}",
-        "",
-        "/**",
-        " * @brief Apply recommended runtime training defaults for the dense head.",
-        " *",
-        " * Call after cnn_layout_init() if you want to override defaults in one place.",
-        " */",
-        "void cnn_layout_apply_training_defaults(cnn_layout_t *layout) {",
-        "    if (layout == NULL) {",
-        "        return;",
-        "    }",
-        "    layout->cnn.dense.loss_type = CNN_LAYOUT_LOSS_TYPE;",
-        "    layout->cnn.dense.lr_decay = CNN_LAYOUT_LR_DECAY;",
-        "    layout->cnn.dense.lr_multiplier = CNN_LAYOUT_LR_MULTIPLIER;",
-        "}",
-        "",
-        "// -----------------------------------------------------------------------------",
-        "// End of File",
-        "",
-    ])
+    lines.extend(
+        [
+            "",
+            "    memset(layout, 0, sizeof(*layout));",
+            "}",
+            "",
+            "/**",
+            " * @brief Apply recommended runtime training defaults for the dense head.",
+            " *",
+            " * Call after cnn_layout_init() if you want to override defaults in one place.",
+            " */",
+            "void cnn_layout_apply_training_defaults(cnn_layout_t *layout) {",
+            "    if (layout == NULL) {",
+            "        return;",
+            "    }",
+            "    layout->cnn.dense.loss_type = CNN_LAYOUT_LOSS_TYPE;",
+            "    layout->cnn.dense.lr_decay = CNN_LAYOUT_LR_DECAY;",
+            "    layout->cnn.dense.lr_multiplier = CNN_LAYOUT_LR_MULTIPLIER;",
+            "}",
+            "",
+            "// -----------------------------------------------------------------------------",
+            "// End of File",
+            "",
+        ]
+    )
 
     return "\n".join(lines)
 
 
+def render_files(
+    input_shape,
+    stages,
+    dense,
+    loss_type,
+    lr_decay,
+    lr_multiplier,
+    date=None,
+):
+    """Return the complete cnn_layout.h and cnn_layout.c text."""
+    date = date or datetime.datetime.now().strftime("%B, %Y")
+    input_len = input_shape[0] * input_shape[1] * input_shape[2]
+    output_len = dense[-1]["neurons"]
+    header = HEADER_H.format(
+        date=date,
+        input_len=input_len,
+        output_len=output_len,
+        n_conv=sum(1 for s in stages if s["kind"] == "conv"),
+        n_stages=len(stages),
+        loss_type=loss_type,
+        lr_decay=lr_decay,
+        lr_multiplier=lr_multiplier,
+    )
+    source = generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier)
+    return header, source
+
+
+_clang_format_available = None
+
+
+def clang_format_available():
+    """Return True if clang-format is on PATH (probed once per process)."""
+    global _clang_format_available
+    if _clang_format_available is None:
+        _clang_format_available = shutil.which("clang-format") is not None
+    return _clang_format_available
+
+
+def clang_format(path):
+    """Format a file in place with clang-format. Returns False if unavailable."""
+    if not clang_format_available():
+        return False
+    try:
+        subprocess.run(["clang-format", "-i", path], check=True)
+        return True
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+
+
+def write_outputs(output_dir, header, source, overwrite=False):
+    """Write cnn_layout.h/.c into output_dir. Returns the status lines to show."""
+    messages = []
+    for filename, text, kind in (
+        (CNN_HEADER_NAME, header, "Header"),
+        (CNN_SOURCE_NAME, source, "Source"),
+    ):
+        path = os.path.join(output_dir, filename)
+        if os.path.exists(path) and not overwrite:
+            messages.append(
+                f"{kind} file '{filename}' already exists; skipped "
+                "(use --overwrite to replace)."
+            )
+            continue
+        with open(path, "w") as f:
+            f.write(text)
+        messages.append(f"{kind} file '{filename}' generated successfully.")
+        if clang_format(path):
+            messages.append(f"  Formatted '{filename}' with clang-format.")
+        else:
+            messages.append(
+                f"  clang-format not available; skipping formatting of '{filename}'."
+            )
+    return messages
+
+
+def print_plan_summary(input_shape, stages, dense):
+    """Print the generated layout summary used by CLI modes."""
+    print(f"  Input:  {input_shape[0]}x{input_shape[1]}x{input_shape[2]}")
+    for stage in stages:
+        shape = stage["out_shape"]
+        if stage["kind"] == "conv":
+            pad = "same" if stage["ph"] == stage["kh"] // 2 else "valid"
+            print(
+                f"  {stage['name']}: Conv2D({shape[0]}, {stage['kh']}x{stage['kw']}, "
+                f"pad {pad}, stride {stage['sh']}x{stage['sw']}, {stage['af']}) "
+                f"-> {shape[0]}x{shape[1]}x{shape[2]}"
+            )
+        else:
+            print(
+                f"  {stage['name']}: MaxPool2D({stage['kh']}x{stage['kw']}, "
+                f"stride {stage['sh']}x{stage['sw']}) -> {shape[0]}x{shape[1]}x{shape[2]}"
+            )
+    for n, layer in enumerate(dense):
+        print(f"  D{n}: Dense({layer['in_len']} -> {layer['neurons']}, {layer['af']})")
+
+
+# -----------------------------------------------------------------------------
+# TUI helpers
+# -----------------------------------------------------------------------------
+
+GEOMETRY_KERNELS = ["1x1", "3x3", "5x5"]
+POOL_KERNELS = ["2x2", "3x3"]
+STRIDES = ["1x1", "2x2"]
+
+
+def _to_int(text):
+    try:
+        return int(str(text).strip())
+    except ValueError:
+        return None
+
+
+def _to_float(text):
+    return _coerce_float(text)
+
+
+def _valid_image_dim(text):
+    n = _to_int(text)
+    return n is not None and 4 <= n <= MAX_IMAGE_DIM
+
+
+def _valid_classes(text):
+    n = _to_int(text)
+    return n is not None and 2 <= n <= MAX_CLASSES
+
+
+def _valid_neurons(text):
+    n = _to_int(text)
+    return n is not None and 1 <= n <= MAX_NEURONS
+
+
+def _valid_rate(text):
+    v = _to_float(text)
+    return v is not None and v >= 0
+
+
+def _valid_momentum(text):
+    v = _to_float(text)
+    return v is not None and 0 <= v < 1
+
+
+def _valid_positive(text):
+    v = _to_float(text)
+    return v is not None and v > 0
+
+
+def _with_current(options, current):
+    values = list(options)
+    if current is not None and current not in values:
+        values.append(current)
+    return values
+
+
+# -----------------------------------------------------------------------------
+# Textual UI (optional)
+# -----------------------------------------------------------------------------
+
+if TEXTUAL_AVAILABLE:
+
+    class BrowseDirScreen(ModalScreen):
+        """Pick an output directory."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
+
+        DEFAULT_CSS = """
+        BrowseDirScreen { align: center middle; }
+        #browse-dialog {
+            width: 96; max-width: 95%; height: 80%;
+            padding: 1 2; border: round $primary; background: $surface;
+        }
+        #browse-title { text-style: bold; margin-bottom: 1; }
+        #browse-path { color: $text-muted; margin-bottom: 1; }
+        #dir-tree { height: 1fr; border: solid $primary-muted; }
+        #browse-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #browse-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, start_dir: str):
+            super().__init__()
+            start = os.path.abspath(os.path.expanduser(start_dir or "."))
+            self.selected_dir = start if os.path.isdir(start) else os.getcwd()
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="browse-dialog"):
+                yield Label("Choose output directory", id="browse-title")
+                yield Static(self.selected_dir, id="browse-path")
+                yield DirectoryTree("/", id="dir-tree")
+                with Horizontal(id="browse-buttons"):
+                    yield Button("Select", id="select", variant="primary")
+                    yield Button("Cancel", id="cancel")
+
+        def on_directory_tree_directory_selected(
+            self, event: DirectoryTree.DirectorySelected
+        ) -> None:
+            self.selected_dir = str(event.path)
+            self.query_one("#browse-path", Static).update(self.selected_dir)
+
+        def on_button_pressed(self, event: Button.Pressed) -> None:
+            event.stop()
+            if event.button.id == "select":
+                self.dismiss(self.selected_dir)
+            else:
+                self.dismiss(None)
+
+        def action_cancel(self) -> None:
+            self.dismiss(None)
+
+    class ResultScreen(ModalScreen):
+        """Confirmation shown after the files have been written."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "close", "Close")]
+
+        DEFAULT_CSS = """
+        ResultScreen { align: center middle; }
+        #dialog {
+            width: 96; max-width: 95%; height: auto;
+            padding: 1 2; border: round $success; background: $surface;
+        }
+        #dialog-title { text-style: bold; color: $success; margin-bottom: 1; }
+        #dialog-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #dialog-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, report_lines):
+            super().__init__()
+            self.report_lines = report_lines
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="dialog"):
+                yield Label("Files generated", id="dialog-title")
+                yield Static(Text("\n".join(self.report_lines)))
+                with Horizontal(id="dialog-buttons"):
+                    yield Button("Keep editing", id="keep", variant="primary")
+                    yield Button("Quit", id="quit")
+
+        def on_button_pressed(self, event):
+            event.stop()
+            self.dismiss(event.button.id == "quit")
+
+        def action_close(self):
+            self.dismiss(False)
+
+    class ConfirmOverwriteScreen(ModalScreen):
+        """Ask before replacing existing generated files."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
+
+        DEFAULT_CSS = """
+        ConfirmOverwriteScreen { align: center middle; }
+        #confirm-dialog {
+            width: 72; max-width: 95%; height: auto;
+            padding: 1 2; border: round $warning; background: $surface;
+        }
+        #confirm-title { text-style: bold; color: $warning; margin-bottom: 1; }
+        #confirm-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #confirm-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, existing_files):
+            super().__init__()
+            self.existing_files = existing_files
+
+        def compose(self) -> ComposeResult:
+            names = ", ".join(self.existing_files)
+            with Vertical(id="confirm-dialog"):
+                yield Label("Overwrite existing files?", id="confirm-title")
+                yield Static(f"{names} already exist in the output directory.")
+                with Horizontal(id="confirm-buttons"):
+                    yield Button("Cancel", id="cancel")
+                    yield Button("Overwrite", id="overwrite", variant="primary")
+
+        def on_button_pressed(self, event):
+            event.stop()
+            self.dismiss(event.button.id == "overwrite")
+
+        def action_cancel(self):
+            self.dismiss(False)
+
+    class CnnLayoutApp(App):
+        """Configure a CNN layout, preview the generated C files and write them."""
+
+        TITLE = "CNN layout generator"
+        SUB_TITLE = "writes cnn_layout.h and cnn_layout.c"
+
+        BINDINGS: ClassVar[list[Binding]] = [
+            Binding("ctrl+g", "generate", "Generate files", priority=True),
+            Binding("ctrl+q", "quit", "Quit"),
+            Binding("ctrl+x", "forced_quit_x", "Quit", show=False, priority=True),
+            Binding("ctrl+c", "forced_quit_c", "Quit", show=False, priority=True),
+        ]
+
+        CSS = """
+        #main { height: 1fr; padding: 0 1; }
+        #left { width: 78; border: round $primary; padding: 0 1; }
+        #left-tabs { height: 1fr; }
+        TabPane VerticalScroll { height: 1fr; }
+        #layout-content { height: 1fr; padding: 0 1 0 0; }
+        #training-content { height: 1fr; padding: 0 1 0 0; }
+        .section { text-style: bold; color: $accent; margin: 1 0 0 0; }
+        .field-row { height: auto; }
+        .field { height: auto; width: 1fr; margin-right: 2; }
+        .field.narrow { width: 16; }
+        .field Label { color: $text-muted; }
+        .hint { color: $text-muted; height: auto; }
+        #status {
+            height: auto; max-height: 11; padding: 1 0 0 0;
+            border-top: solid $primary-muted;
+        }
+        #stage-rows, #dense-rows { height: auto; }
+        .adv-head { height: 1; color: $text-muted; margin-top: 1; }
+        .adv-head Label { height: 1; }
+        .row { height: 3; }
+        .row Label { height: 3; content-align: left middle; }
+        .row Static { height: 3; content-align: left middle; }
+        .row Input { padding: 0 1; }
+        .row Select { height: 3; }
+        .row SelectCurrent { height: 3; border: none; padding: 0 1; }
+        .row SelectCurrent .arrow { padding: 0 0 0 1; }
+        .row SelectCurrent Static#label { text-wrap: nowrap; text-overflow: ellipsis; }
+        .c-kind { width: 8; }
+        .c-small { width: 8; }
+        .c-k { width: 8; }
+        .c-s { width: 8; }
+        .c-pad { width: 9; }
+        .c-act { width: 14; }
+        .c-lr { width: 9; }
+        .c-del { width: 4; min-width: 4; height: 3; padding: 0; }
+        .c-neuro { width: 8; }
+        .c-dact { width: 14; }
+        .dash { color: $text-muted; }
+        .add-row { height: auto; margin-top: 1; }
+        .add-row Button { margin-right: 1; }
+
+        #tabs { width: 1fr; margin-left: 1; }
+        #tabs TabPane > ScrollableContainer { height: 1fr; }
+        .preview { width: auto; padding: 0 1; }
+
+        #bottom { height: auto; padding: 0 1; }
+        #bottom Label { width: auto; padding: 1 1 0 0; color: $text-muted; }
+        #outdir { width: 1fr; }
+        #bottom Button { margin-left: 1; }
+        """
+
+        def __init__(
+            self,
+            momentum=0.0,
+            lr_decay=1.0,
+            lr_multiplier=1.0,
+            output_dir=".",
+            overwrite=False,
+        ):
+            super().__init__()
+            self.momentum_text = str(momentum)
+            self.lr_decay_text = str(lr_decay)
+            self.lr_mult_text = str(lr_multiplier)
+            self.outdir_text = output_dir
+            self.overwrite_default = overwrite
+            self.last_messages = []
+            self.last_outdir = output_dir
+            self.exit_message = None
+            self.has_clang_format = clang_format_available()
+            self._preview_timer = None
+
+            input_shape, stages, dense = recommend_topology(
+                "grayscale", 8, 8, 3, "small"
+            )
+            self.input_shape = tuple(input_shape)
+            self.stages = self._stage_rows_from_specs(stages)
+            self.dense_layers = self._dense_rows_from_specs(dense)
+
+        # ---- model conversion ------------------------------------------------
+
+        @staticmethod
+        def _padding_mode(padding, kernel):
+            return (
+                "same"
+                if tuple(padding) == (kernel[0] // 2, kernel[1] // 2)
+                else "valid"
+            )
+
+        @classmethod
+        def _stage_rows_from_specs(cls, specs):
+            rows = []
+            for spec in specs:
+                k = spec["k"]
+                s = spec["s"]
+                if spec["kind"] == "conv":
+                    rows.append(
+                        {
+                            "kind": "conv",
+                            "out_c": str(spec["out_c"]),
+                            "k": f"{k[0]}x{k[1]}",
+                            "s": f"{s[0]}x{s[1]}",
+                            "p": cls._padding_mode(spec["p"], k),
+                            "af": str(spec["af"]).upper(),
+                            "lr": str(spec["lr"]),
+                        }
+                    )
+                else:
+                    rows.append(
+                        {
+                            "kind": "pool",
+                            "k": f"{k[0]}x{k[1]}",
+                            "s": f"{s[0]}x{s[1]}",
+                        }
+                    )
+            return rows
+
+        @staticmethod
+        def _dense_rows_from_specs(dense):
+            return [
+                {
+                    "neurons": str(item[0]),
+                    "act": str(item[1]).upper(),
+                    "lr": str(item[2]),
+                }
+                for item in dense
+            ]
+
+        @staticmethod
+        def _new_stage(kind):
+            if kind == "conv":
+                return {
+                    "kind": "conv",
+                    "out_c": "4",
+                    "k": "3x3",
+                    "s": "1x1",
+                    "p": "same",
+                    "af": "GELU",
+                    "lr": "0.002",
+                }
+            return {"kind": "pool", "k": "2x2", "s": "2x2"}
+
+        @staticmethod
+        def _new_dense():
+            return {"neurons": "16", "act": "GELU", "lr": "0.005"}
+
+        # ---- layout -----------------------------------------------------------
+
+        def compose(self) -> ComposeResult:
+            yield Header()
+            with Horizontal(id="main"):
+                with Vertical(id="left"):
+                    with TabbedContent(id="left-tabs", initial="tab-layout"):
+                        with (
+                            TabPane("Layout", id="tab-layout"),
+                            VerticalScroll(id="layout-content"),
+                        ):
+                            yield Static("1. Data", classes="section")
+                            with Horizontal(classes="field-row"):
+                                with Vertical(classes="field"):
+                                    yield Label("Image type")
+                                    yield Select(
+                                        [
+                                            ("Grayscale", "grayscale"),
+                                            ("Color", "color"),
+                                        ],
+                                        value="grayscale",
+                                        allow_blank=False,
+                                        id="g-color",
+                                    )
+                                with Vertical(classes="field narrow"):
+                                    yield Label("Height")
+                                    yield Input(
+                                        "8",
+                                        id="g-h",
+                                        type="integer",
+                                        validators=[
+                                            Function(
+                                                _valid_image_dim,
+                                                f"4 to {MAX_IMAGE_DIM}",
+                                            )
+                                        ],
+                                    )
+                                with Vertical(classes="field narrow"):
+                                    yield Label("Width")
+                                    yield Input(
+                                        "8",
+                                        id="g-w",
+                                        type="integer",
+                                        validators=[
+                                            Function(
+                                                _valid_image_dim,
+                                                f"4 to {MAX_IMAGE_DIM}",
+                                            )
+                                        ],
+                                    )
+                                with Vertical(classes="field narrow"):
+                                    yield Label("Classes")
+                                    yield Input(
+                                        "3",
+                                        id="g-classes",
+                                        type="integer",
+                                        validators=[
+                                            Function(
+                                                _valid_classes,
+                                                f"2 to {MAX_CLASSES}",
+                                            )
+                                        ],
+                                    )
+                            yield Static(
+                                "Images must be at least 4x4 pixels.",
+                                classes="hint",
+                            )
+
+                            yield Static("2. CNN stages", classes="section")
+                            with Horizontal(classes="adv-head"):
+                                yield Label("Stage", classes="c-kind")
+                                yield Label("Filters", classes="c-small")
+                                yield Label("Kernel", classes="c-k")
+                                yield Label("Stride", classes="c-s")
+                                yield Label("Padding", classes="c-pad")
+                                yield Label("Activation", classes="c-act")
+                                yield Label("LR", classes="c-lr")
+                                yield Label("", classes="c-del")
+                            yield Vertical(id="stage-rows")
+                            with Horizontal(classes="add-row"):
+                                yield Button("+ Conv", id="add-conv")
+                                yield Button("+ Pool", id="add-pool")
+
+                            yield Static("3. Dense head", classes="section")
+                            with Horizontal(classes="adv-head"):
+                                yield Label("Layer", classes="c-kind")
+                                yield Label("Neurons", classes="c-neuro")
+                                yield Label("Activation", classes="c-dact")
+                                yield Label("LR", classes="c-lr")
+                                yield Label("", classes="c-del")
+                            yield Vertical(id="dense-rows")
+                            with Horizontal(classes="add-row"):
+                                yield Button("+ Dense", id="add-dense")
+                            yield Static(
+                                "Tip: each pool step shrinks the image. If a pool "
+                                "does not fit, reduce the pool window or use a "
+                                "larger image.",
+                                classes="hint",
+                            )
+
+                        with (
+                            TabPane("Training", id="tab-training"),
+                            VerticalScroll(id="training-content"),
+                        ):
+                            yield Static("Training defaults", classes="section")
+                            with Horizontal(classes="field-row"):
+                                with Vertical(classes="field"):
+                                    yield Label("Momentum")
+                                    yield Input(
+                                        self.momentum_text,
+                                        id="g-momentum",
+                                        type="number",
+                                        validators=[
+                                            Function(_valid_momentum, "0 to < 1")
+                                        ],
+                                    )
+                                    yield Static(
+                                        "0 = off; 0.8-0.9 smooths",
+                                        classes="hint",
+                                    )
+                                with Vertical(classes="field"):
+                                    yield Label("LR decay")
+                                    yield Input(
+                                        self.lr_decay_text,
+                                        id="g-lr-decay",
+                                        type="number",
+                                        validators=[Function(_valid_positive, "> 0")],
+                                    )
+                                    yield Static("1 = constant; > 0", classes="hint")
+                                with Vertical(classes="field"):
+                                    yield Label("LR multiplier")
+                                    yield Input(
+                                        self.lr_mult_text,
+                                        id="g-lr-mult",
+                                        type="number",
+                                        validators=[Function(_valid_positive, "> 0")],
+                                    )
+                                    yield Static("1 = unchanged; > 0", classes="hint")
+                    yield Static(id="status")
+                with TabbedContent(id="tabs", initial="tab-net"):
+                    with TabPane("Network", id="tab-net"), ScrollableContainer():
+                        yield Static(id="network", classes="preview")
+                    with TabPane("cnn_layout.h", id="tab-h"), ScrollableContainer():
+                        yield Static(id="hview", classes="preview")
+                    with TabPane("cnn_layout.c", id="tab-c"), ScrollableContainer():
+                        yield Static(id="cview", classes="preview")
+            with Horizontal(id="bottom"):
+                yield Label("Output directory")
+                yield Input(self.outdir_text, id="outdir")
+                yield Button("Browse", id="browse")
+            yield Footer()
+
+        def _make_stage_row(self, i):
+            row = self.stages[i]
+            if row["kind"] == "conv":
+                conv_n = sum(1 for s in self.stages[:i] if s["kind"] == "conv") + 1
+                kernels = _with_current(GEOMETRY_KERNELS, row["k"])
+                strides = _with_current(STRIDES, row["s"])
+                pads = _with_current(["same", "valid"], row["p"])
+                cells = [
+                    Label(f"Conv {conv_n}", classes="c-kind"),
+                    Input(
+                        row["out_c"],
+                        id=f"st-{i}-out",
+                        type="integer",
+                        classes="c-small",
+                        validators=[Function(_valid_neurons, f"1 to {MAX_NEURONS}")],
+                    ),
+                    Select(
+                        [(v, v) for v in kernels],
+                        value=row["k"],
+                        allow_blank=False,
+                        id=f"st-{i}-k",
+                        classes="c-k",
+                    ),
+                    Select(
+                        [(v, v) for v in strides],
+                        value=row["s"],
+                        allow_blank=False,
+                        id=f"st-{i}-s",
+                        classes="c-s",
+                    ),
+                    Select(
+                        [(v, v) for v in pads],
+                        value=row["p"],
+                        allow_blank=False,
+                        id=f"st-{i}-p",
+                        classes="c-pad",
+                    ),
+                    Select(
+                        [(a, a) for a in sorted(CONV_ACTIVATIONS)],
+                        value=row["af"],
+                        allow_blank=False,
+                        id=f"st-{i}-af",
+                        classes="c-act",
+                    ),
+                    Input(
+                        row["lr"],
+                        id=f"st-{i}-lr",
+                        type="number",
+                        classes="c-lr",
+                        validators=[Function(_valid_rate, ">= 0")],
+                    ),
+                    Button("✕", id=f"st-{i}-del", classes="c-del"),
+                ]
+            else:
+                pool_n = sum(1 for s in self.stages[:i] if s["kind"] == "pool") + 1
+                kernels = _with_current(POOL_KERNELS, row["k"])
+                strides = _with_current(STRIDES, row["s"])
+                cells = [
+                    Label(f"Pool {pool_n}", classes="c-kind"),
+                    Static("—", classes="c-small dash"),
+                    Select(
+                        [(v, v) for v in kernels],
+                        value=row["k"],
+                        allow_blank=False,
+                        id=f"st-{i}-k",
+                        classes="c-k",
+                    ),
+                    Select(
+                        [(v, v) for v in strides],
+                        value=row["s"],
+                        allow_blank=False,
+                        id=f"st-{i}-s",
+                        classes="c-s",
+                    ),
+                    Static("—", classes="c-pad dash"),
+                    Static("—", classes="c-act dash"),
+                    Static("—", classes="c-lr dash"),
+                    Button("✕", id=f"st-{i}-del", classes="c-del"),
+                ]
+            return Horizontal(*cells, classes="row", id=f"st-row-{i}")
+
+        def _make_dense_row(self, i):
+            row = self.dense_layers[i]
+            last = len(self.dense_layers) - 1
+            name = "Output" if i == last else f"Hidden {i + 1}"
+            cells = [
+                Label(name, classes="c-kind"),
+                Input(
+                    row["neurons"],
+                    id=f"dn-{i}-n",
+                    type="integer",
+                    classes="c-neuro",
+                    validators=[Function(_valid_neurons, f"1 to {MAX_NEURONS}")],
+                ),
+                Select(
+                    [(a, a) for a in sorted(DENSE_ACTIVATIONS)],
+                    value=row["act"],
+                    allow_blank=False,
+                    id=f"dn-{i}-af",
+                    classes="c-dact",
+                ),
+                Input(
+                    row["lr"],
+                    id=f"dn-{i}-lr",
+                    type="number",
+                    classes="c-lr",
+                    validators=[Function(_valid_rate, ">= 0")],
+                ),
+                Button("✕", id=f"dn-{i}-del", classes="c-del"),
+            ]
+            return Horizontal(*cells, classes="row", id=f"dn-row-{i}")
+
+        async def rebuild_advanced_rows(self):
+            tabs = self.query_one("#left-tabs", TabbedContent)
+            active = tabs.active
+            stage_box = self.query_one("#stage-rows", Vertical)
+            await stage_box.remove_children()
+            await stage_box.mount_all(
+                [self._make_stage_row(i) for i in range(len(self.stages))]
+            )
+            dense_box = self.query_one("#dense-rows", Vertical)
+            await dense_box.remove_children()
+            await dense_box.mount_all(
+                [self._make_dense_row(i) for i in range(len(self.dense_layers))]
+            )
+            if tabs.active != active:
+                tabs.active = active
+            self.schedule_preview()
+
+        def sync_advanced_rows(self):
+            """Copy the current Advanced widget values into the model."""
+            for i, row in enumerate(self.stages):
+                try:
+                    if row["kind"] == "conv":
+                        row["out_c"] = self.query_one(f"#st-{i}-out", Input).value
+                        row["p"] = self.query_one(f"#st-{i}-p", Select).value
+                        row["af"] = self.query_one(f"#st-{i}-af", Select).value
+                        row["lr"] = self.query_one(f"#st-{i}-lr", Input).value
+                    row["k"] = self.query_one(f"#st-{i}-k", Select).value
+                    row["s"] = self.query_one(f"#st-{i}-s", Select).value
+                except NoMatches:
+                    pass
+            for i, row in enumerate(self.dense_layers):
+                try:
+                    row["neurons"] = self.query_one(f"#dn-{i}-n", Input).value
+                    row["act"] = self.query_one(f"#dn-{i}-af", Select).value
+                    row["lr"] = self.query_one(f"#dn-{i}-lr", Input).value
+                except NoMatches:
+                    pass
+
+        async def on_mount(self):
+            self.query_one("#left").border_title = "Layout"
+            try:
+                self.theme_changed_signal.subscribe(
+                    self, lambda _theme: self.schedule_preview()
+                )
+            except AttributeError:
+                pass
+            await self.rebuild_advanced_rows()
+
+        # ---- events -----------------------------------------------------------
+
+        def on_input_changed(self, event):
+            self.schedule_preview()
+
+        def on_select_changed(self, event):
+            self.schedule_preview()
+
+        def on_tabbed_content_tab_activated(self, event):
+            if event.tabbed_content.id == "left-tabs":
+                self.schedule_preview()
+
+        async def on_button_pressed(self, event):
+            bid = event.button.id or ""
+            if bid == "browse":
+                self.action_browse()
+            elif bid == "generate":
+                self.action_generate()
+            elif bid in ("add-conv", "add-pool", "add-dense"):
+                await self._add_row(bid)
+            elif bid.startswith("st-") and bid.endswith("-del"):
+                parts = bid.split("-")
+                if len(parts) == 3 and parts[1].isdigit():
+                    await self._remove_stage(int(parts[1]))
+            elif bid.startswith("dn-") and bid.endswith("-del"):
+                parts = bid.split("-")
+                if len(parts) == 3 and parts[1].isdigit():
+                    await self._remove_dense(int(parts[1]))
+
+        async def _add_row(self, which):
+            self.sync_advanced_rows()
+            if which == "add-conv":
+                if len(self.stages) >= MAX_STAGES:
+                    self.notify(
+                        f"At most {MAX_STAGES} CNN stages are supported here.",
+                        severity="warning",
+                    )
+                    return
+                self.stages.append(self._new_stage("conv"))
+            elif which == "add-pool":
+                if len(self.stages) >= MAX_STAGES:
+                    self.notify(
+                        f"At most {MAX_STAGES} CNN stages are supported here.",
+                        severity="warning",
+                    )
+                    return
+                self.stages.append(self._new_stage("pool"))
+            else:
+                if len(self.dense_layers) >= MAX_DENSE:
+                    self.notify(
+                        f"At most {MAX_DENSE} dense layers are supported here.",
+                        severity="warning",
+                    )
+                    return
+                self.dense_layers.insert(
+                    max(0, len(self.dense_layers) - 1), self._new_dense()
+                )
+            await self.rebuild_advanced_rows()
+
+        async def _remove_stage(self, index):
+            if index < 0 or index >= len(self.stages):
+                return
+            self.sync_advanced_rows()
+            if len(self.stages) <= 1:
+                self.notify(
+                    "Keep at least one CNN stage; edit it instead.",
+                    severity="warning",
+                )
+                return
+            del self.stages[index]
+            await self.rebuild_advanced_rows()
+
+        async def _remove_dense(self, index):
+            if index < 0 or index >= len(self.dense_layers):
+                return
+            self.sync_advanced_rows()
+            if len(self.dense_layers) <= 2:
+                self.notify(
+                    "Keep at least one hidden dense layer and the output layer.",
+                    severity="warning",
+                )
+                return
+            del self.dense_layers[index]
+            await self.rebuild_advanced_rows()
+
+        # ---- actions ----------------------------------------------------------
+
+        def action_browse(self):
+            start = self.query_one("#outdir", Input).value.strip() or "."
+            self.push_screen(BrowseDirScreen(start), self._set_outdir)
+
+        def _set_outdir(self, path: str | None) -> None:
+            if path:
+                self.query_one("#outdir", Input).value = path
+
+        def action_generate(self):
+            params, errors = self.collect()
+            if errors:
+                self.notify("Fix the highlighted fields first.", severity="error")
+                self.update_preview()
+                return
+            outdir = self.query_one("#outdir", Input).value.strip() or "."
+            existing = [
+                name
+                for name in (CNN_HEADER_NAME, CNN_SOURCE_NAME)
+                if os.path.exists(os.path.join(outdir, name))
+            ]
+            if existing and not self.overwrite_default:
+                self.push_screen(
+                    ConfirmOverwriteScreen(existing),
+                    lambda overwrite: (
+                        overwrite
+                        and self._finish_generate(params, outdir, overwrite=True)
+                    ),
+                )
+            else:
+                self._finish_generate(params, outdir, overwrite=bool(existing))
+
+        def _finish_generate(self, params, outdir, overwrite=False):
+            try:
+                os.makedirs(outdir, exist_ok=True)
+                header, source = render_files(
+                    params["input_shape"],
+                    params["stages"],
+                    params["dense"],
+                    params["loss"],
+                    params["lr_decay"],
+                    params["lr_multiplier"],
+                )
+                messages = write_outputs(outdir, header, source, overwrite=overwrite)
+            except OSError as exc:
+                self.notify(f"Could not write the files: {exc}", severity="error")
+                return
+            self.last_messages = messages
+            self.last_outdir = os.path.abspath(outdir)
+            report = (
+                [f"Written to {self.last_outdir}", ""]
+                + messages
+                + ["", "Next steps (C):"]
+                + NEXT_STEPS_C
+            )
+            self.push_screen(ResultScreen(report), self._after_result)
+
+        def _after_result(self, quit_requested):
+            if quit_requested:
+                self.exit()
+
+        def _forced_quit(self, key):
+            self.exit_message = f"CNN Layout Generator: forced close ({key})."
+            self.exit()
+
+        def action_forced_quit_c(self):
+            self._forced_quit("Ctrl+C")
+
+        def action_forced_quit_x(self):
+            self._forced_quit("Ctrl+X")
+
+        # ---- validation and preview -------------------------------------------
+
+        def _read_training(self):
+            errors = []
+            momentum = _to_float(self.query_one("#g-momentum", Input).value)
+            if momentum is None or not 0 <= momentum < 1:
+                errors.append(
+                    "Momentum must be a number from 0 up to (not including) 1. "
+                    "Use 0 to turn it off."
+                )
+                momentum = 0.0
+            lr_decay = _to_float(self.query_one("#g-lr-decay", Input).value)
+            if lr_decay is None or lr_decay <= 0:
+                errors.append(
+                    "LR decay must be a number greater than 0. Use 1 for a constant rate."
+                )
+                lr_decay = 1.0
+            lr_multiplier = _to_float(self.query_one("#g-lr-mult", Input).value)
+            if lr_multiplier is None or lr_multiplier <= 0:
+                errors.append(
+                    "LR multiplier must be a number greater than 0. Use 1 for no multiplier."
+                )
+                lr_multiplier = 1.0
+            return (momentum, lr_decay, lr_multiplier), errors
+
+        def _parse_layout(self):
+            errors = []
+            image_type = self.query_one("#g-color", Select).value
+            if image_type not in ("grayscale", "color"):
+                image_type = "grayscale"
+            h = _to_int(self.query_one("#g-h", Input).value)
+            if h is None or not 4 <= h <= MAX_IMAGE_DIM:
+                errors.append(
+                    f"Image height must be a whole number from 4 to {MAX_IMAGE_DIM}."
+                )
+            w = _to_int(self.query_one("#g-w", Input).value)
+            if w is None or not 4 <= w <= MAX_IMAGE_DIM:
+                errors.append(
+                    f"Image width must be a whole number from 4 to {MAX_IMAGE_DIM}."
+                )
+            n_classes = _to_int(self.query_one("#g-classes", Input).value)
+            if n_classes is None or not 2 <= n_classes <= MAX_CLASSES:
+                errors.append(
+                    f"Classes must be a whole number from 2 to {MAX_CLASSES}."
+                )
+            c_in = 1 if image_type == "grayscale" else 3
+            input_shape = (c_in, h or 8, w or 8)
+            stages_spec = []
+            conv_n = 0
+            pool_n = 0
+            for row in self.stages:
+                k = _parse_pair(row.get("k", ""))
+                s = _parse_pair(row.get("s", ""))
+                if row.get("kind") == "conv":
+                    conv_n += 1
+                    label = f"Conv stage {conv_n}"
+                    if k is None or k[0] < 1 or k[1] < 1:
+                        errors.append(
+                            f"{label}: kernel must be a positive pair such as 3x3."
+                        )
+                        k = (3, 3)
+                    if s is None or s[0] < 1 or s[1] < 1:
+                        errors.append(
+                            f"{label}: stride must be a positive pair such as 1x1."
+                        )
+                        s = (1, 1)
+                    out_c = _to_int(row.get("out_c"))
+                    if out_c is None or not 1 <= out_c <= MAX_NEURONS:
+                        errors.append(
+                            f"{label}: filters must be a whole number from 1 to {MAX_NEURONS}."
+                        )
+                        out_c = 1
+                    pad_mode = row.get("p", "same")
+                    if pad_mode not in ("same", "valid"):
+                        pad_mode = "same"
+                    pad = (k[0] // 2, k[1] // 2) if pad_mode == "same" else (0, 0)
+                    af = str(row.get("af", "GELU")).upper()
+                    if af not in CONV_ACTIVATIONS:
+                        errors.append(f"{label}: unsupported activation {af}.")
+                        af = "GELU"
+                    lr = _to_float(row.get("lr"))
+                    if lr is None or lr < 0:
+                        errors.append(f"{label}: learning rate must be a number >= 0.")
+                        lr = 0.0
+                    stages_spec.append(
+                        {
+                            "kind": "conv",
+                            "out_c": out_c,
+                            "k": k,
+                            "s": s,
+                            "p": pad,
+                            "af": af,
+                            "lr": lr,
+                        }
+                    )
+                elif row.get("kind") == "pool":
+                    pool_n += 1
+                    label = f"Pool stage {pool_n}"
+                    if k is None or k[0] < 1 or k[1] < 1:
+                        errors.append(
+                            f"{label}: kernel must be a positive pair such as 2x2."
+                        )
+                        k = (2, 2)
+                    if s is None or s[0] < 1 or s[1] < 1:
+                        errors.append(
+                            f"{label}: stride must be a positive pair such as 2x2."
+                        )
+                        s = (2, 2)
+                    stages_spec.append({"kind": "pool", "k": k, "s": s})
+                else:
+                    errors.append(
+                        "Unknown CNN stage kind; remove the row and add a new one."
+                    )
+
+            dense_layers = []
+            last = len(self.dense_layers) - 1
+            for i, row in enumerate(self.dense_layers):
+                label = (
+                    "Output dense layer" if i == last else f"Hidden dense layer {i + 1}"
+                )
+                neurons = _to_int(row.get("neurons"))
+                if neurons is None or not 1 <= neurons <= MAX_NEURONS:
+                    errors.append(
+                        f"{label}: neurons must be a whole number from 1 to {MAX_NEURONS}."
+                    )
+                    neurons = 1
+                af = str(row.get("act", "GELU")).upper()
+                if af not in DENSE_ACTIVATIONS:
+                    errors.append(f"{label}: unsupported activation {af}.")
+                    af = "GELU"
+                lr = _to_float(row.get("lr"))
+                if lr is None or lr < 0:
+                    errors.append(f"{label}: learning rate must be a number >= 0.")
+                    lr = 0.0
+                dense_layers.append((neurons, af, lr))
+
+            if not stages_spec:
+                errors.append("Add at least one CNN stage (conv or pool).")
+            if len(dense_layers) < 2:
+                errors.append(
+                    "Dense head needs at least one hidden layer and one output layer."
+                )
+            if errors:
+                return None, errors
+            return {
+                "input_shape": tuple(input_shape),
+                "cnn_stages": stages_spec,
+                "dense_layers": dense_layers,
+            }, []
+
+        def collect(self):
+            """Read the form. Returns (params, errors)."""
+            self.sync_advanced_rows()
+            training, errors = self._read_training()
+            momentum, lr_decay, lr_multiplier = training
+            parsed, parse_errors = self._parse_layout()
+            errors.extend(parse_errors)
+            if parsed is None:
+                return None, errors or ["Fix the highlighted fields."]
+            try:
+                stages, dense, _final_shape = build_plan(
+                    parsed["input_shape"],
+                    parsed["cnn_stages"],
+                    parsed["dense_layers"],
+                    momentum,
+                    lr_decay,
+                    lr_multiplier,
+                )
+            except ValueError as exc:
+                return None, errors + [str(exc)]
+            if errors:
+                return None, errors
+            input_shape = tuple(parsed["input_shape"])
+            weights = sum(
+                stage["w_len"] for stage in stages if stage["kind"] == "conv"
+            ) + sum(layer["neurons"] * (layer["in_len"] + 1) for layer in dense)
+            return {
+                "input_shape": input_shape,
+                "cnn_stages": parsed["cnn_stages"],
+                "dense_layers": parsed["dense_layers"],
+                "stages": stages,
+                "dense": dense,
+                "momentum": momentum,
+                "lr_decay": lr_decay,
+                "lr_multiplier": lr_multiplier,
+                "loss": recommend_loss(dense),
+                "weight_count": weights,
+                "bytes": estimate_cnn_bytes(input_shape, stages, dense),
+                "warnings": plan_warnings(input_shape, stages, dense),
+            }, []
+
+        def schedule_preview(self):
+            if self._preview_timer is not None:
+                self._preview_timer.stop()
+            self._preview_timer = self.set_timer(0.15, self.update_preview)
+
+        def update_preview(self):
+            params, errors = self.collect()
+            network = self.query_one("#network", Static)
+            hview = self.query_one("#hview", Static)
+            cview = self.query_one("#cview", Static)
+            status = Text()
+
+            if errors:
+                for message in errors[:6]:
+                    status.append("✖ ", style="bold red")
+                    status.append(message + "\n")
+                if len(errors) > 6:
+                    status.append(f"{len(errors) - 6} more problems\n", style="dim")
+                hint = Text(
+                    "Fix the highlighted fields to see the preview.",
+                    style="dim italic",
+                )
+                network.update(hint)
+                hview.update(hint)
+                cview.update(hint)
+            else:
+                c_in, h_in, w_in = params["input_shape"]
+                n_conv = sum(1 for s in params["stages"] if s["kind"] == "conv")
+                n_pool = sum(1 for s in params["stages"] if s["kind"] == "pool")
+                status.append("✔ ", style="bold green")
+                status.append("Ready: Ctrl+G generate, Ctrl+Q quit\n")
+                status.append(f"Loss: {params['loss']} (from output activation)\n")
+                status.append(
+                    f"Input {c_in}x{h_in}x{w_in} · {n_conv} conv, {n_pool} pool, "
+                    f"{len(params['dense'])} dense layers\n"
+                )
+                status.append(
+                    f"{params['weight_count']:,} weights · about "
+                    f"{params['bytes'] / 1024:,.1f} KiB static float data\n"
+                )
+                for warning in params["warnings"]:
+                    status.append("⚠ ", style="bold yellow")
+                    status.append(warning + "\n")
+
+                network.update(
+                    render_cnn_network(
+                        params["input_shape"], params["stages"], params["dense"]
+                    )
+                )
+                header, source = render_files(
+                    params["input_shape"],
+                    params["stages"],
+                    params["dense"],
+                    params["loss"],
+                    params["lr_decay"],
+                    params["lr_multiplier"],
+                )
+                dark = getattr(getattr(self, "current_theme", None), "dark", True)
+                theme = "monokai" if dark else "default"
+                background = self.get_css_variables().get("background", "#121212")
+                hview.update(
+                    Syntax(
+                        header,
+                        "c",
+                        theme=theme,
+                        line_numbers=True,
+                        background_color=background,
+                    )
+                )
+                cview.update(
+                    Syntax(
+                        source,
+                        "c",
+                        theme=theme,
+                        line_numbers=True,
+                        background_color=background,
+                    )
+                )
+
+            if self.has_clang_format:
+                status.append(
+                    "clang-format found: files are formatted when written.", style="dim"
+                )
+            else:
+                status.append(
+                    "clang-format not found: files are written unformatted.",
+                    style="dim",
+                )
+            self.query_one("#status", Static).update(status)
+
+
+# -----------------------------------------------------------------------------
+# Entrypoints
+# -----------------------------------------------------------------------------
+
+
+def run_tui(args):
+    app = CnnLayoutApp(
+        momentum=args.momentum if args.momentum is not None else 0.0,
+        lr_decay=args.lr_decay if args.lr_decay is not None else 1.0,
+        lr_multiplier=(args.lr_multiplier if args.lr_multiplier is not None else 1.0),
+        output_dir=args.output_dir,
+        overwrite=args.overwrite,
+    )
+    app.run()
+    if app.last_messages:
+        print("CNN Layout Generator (.h/.c)")
+        print(f"Output directory: {app.last_outdir}")
+        for message in app.last_messages:
+            print(message)
+        print("\nNext steps (C):")
+        for line in NEXT_STEPS_C:
+            print(line)
+    if app.exit_message:
+        print(app.exit_message)
+
+
+def tui_available():
+    """True when the interactive UI can run; otherwise explain the fallback."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    if not TEXTUAL_AVAILABLE:
+        print(
+            "Tip: 'pip install -r requirements.txt' enables the interactive UI. "
+            "Using the shapes preset.\n"
+        )
+        return False
+    return True
+
+
+def _positive_float(text):
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a finite value > 0")
+    return value
+
+
+def _momentum_value(text):
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not math.isfinite(value) or not 0 <= value < 1:
+        raise argparse.ArgumentTypeError(
+            "must be a finite value from 0 up to (not including) 1"
+        )
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate cnn_layout.h/.c. Default preset reproduces the shapes example; use --wizard for beginner-friendly setup."
+        description=(
+            "Generate cnn_layout.h/.c (beginner-friendly). Without a mode flag, opens "
+            "an interactive terminal UI (needs Textual) or falls back to the shapes preset."
+        )
     )
-    parser.add_argument("--preset", choices=sorted(PRESETS.keys()), default="shapes", help="Built-in topology preset (default: shapes)")
-    parser.add_argument("--wizard", action="store_true", help="Interactive easy setup (proposes a safe CNN)")
-    parser.add_argument("--output-dir", default=".", help="Directory for cnn_layout.h/.c (default: current directory)")
-    parser.add_argument("--momentum", type=float, default=None, help="Momentum for conv/dense layers (default: preset value)")
-    parser.add_argument("--lr-decay", type=float, default=None, help="LR decay (default: preset value)")
-    parser.add_argument("--lr-multiplier", type=float, default=None, help="LR multiplier (default: preset value)")
+    parser.add_argument(
+        "--preset",
+        choices=sorted(PRESETS.keys()),
+        default=None,
+        help="Non-interactive built-in topology (fallback when not interactive: shapes)",
+    )
+    parser.add_argument(
+        "--cli",
+        "--wizard",
+        dest="cli",
+        action="store_true",
+        help="Use the easy text setup wizard instead of the terminal UI",
+    )
+    parser.add_argument(
+        "--manual",
+        action="store_true",
+        help="Use detailed interactive text prompts for every setting",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=".",
+        help="Directory for cnn_layout.h/.c (default: current directory)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace existing cnn_layout.h/.c files (default: refuse)",
+    )
+    parser.add_argument(
+        "--momentum",
+        type=_momentum_value,
+        default=None,
+        help="Momentum for conv/dense layers (default: preset or wizard value)",
+    )
+    parser.add_argument(
+        "--lr-decay",
+        type=_positive_float,
+        default=None,
+        help="Recommended runtime lr_decay > 0 (default: preset value)",
+    )
+    parser.add_argument(
+        "--lr-multiplier",
+        type=_positive_float,
+        default=None,
+        help="Recommended runtime lr_multiplier > 0 (default: preset value)",
+    )
     args = parser.parse_args()
 
-    if args.wizard:
-        input_shape, cnn_stages, dense_layers, momentum, lr_decay, lr_multiplier = prompt_easy()
+    modes = sum(bool(x) for x in (args.preset, args.cli, args.manual))
+    if modes > 1:
+        parser.error("choose only one of --preset, --cli/--wizard, --manual")
+
+    if modes == 0 and tui_available():
+        run_tui(args)
+        return
+
+    print("CNN Layout Generator (.h/.c)")
+
+    if args.manual:
+        (
+            input_shape,
+            cnn_stages,
+            dense_layers,
+            momentum,
+            lr_decay,
+            lr_multiplier,
+        ) = prompt_manual()
+    elif args.cli:
+        (
+            input_shape,
+            cnn_stages,
+            dense_layers,
+            momentum,
+            lr_decay,
+            lr_multiplier,
+        ) = prompt_easy()
     else:
-        preset = PRESETS[args.preset]
+        preset_name = args.preset or "shapes"
+        preset = PRESETS[preset_name]
         input_shape = preset["input_shape"]
         cnn_stages = [dict(s) for s in preset["cnn_stages"]]
         dense_layers = list(preset["dense_layers"])
         momentum = preset["momentum"]
         lr_decay = preset["lr_decay"]
         lr_multiplier = preset["lr_multiplier"]
-        print(f"CNN layout generator (preset: {args.preset})")
+        print(f"CNN layout generator (preset: {preset_name})")
 
     if args.momentum is not None:
         momentum = args.momentum
@@ -616,68 +2442,44 @@ def main():
             if s["kind"] == "conv":
                 s["lr_multiplier"] = lr_multiplier
 
-    # apply global momentum/decay defaults to conv stages when not set
+    # Apply global momentum/decay defaults to conv stages when not set.
     for s in cnn_stages:
         if s["kind"] == "conv":
             s.setdefault("momentum", momentum)
             s.setdefault("lr_decay", lr_decay)
             s.setdefault("lr_multiplier", lr_multiplier)
 
-    stages, dense, _final_shape = build_plan(input_shape, cnn_stages, dense_layers, momentum, lr_decay, lr_multiplier)
-    date = datetime.datetime.now().strftime("%B, %Y")
+    try:
+        stages, dense, _final_shape = build_plan(
+            input_shape, cnn_stages, dense_layers, momentum, lr_decay, lr_multiplier
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
-    input_len = input_shape[0] * input_shape[1] * input_shape[2]
-    output_len = dense[-1]["neurons"]
-    loss_type = recommend_loss(dense_layers)
+    loss_type = recommend_loss(dense)
+    for warning in plan_warnings(input_shape, stages, dense):
+        print(f"Warning: {warning}")
 
-    header = HEADER_H.format(
-        date=date,
-        input_len=input_len,
-        output_len=output_len,
-        n_conv=sum(1 for s in stages if s["kind"] == "conv"),
-        n_stages=len(stages),
-        loss_type=loss_type,
-        lr_decay=lr_decay,
-        lr_multiplier=lr_multiplier,
+    header, source = render_files(
+        input_shape, stages, dense, loss_type, lr_decay, lr_multiplier
     )
-    source = generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier)
+    print_plan_summary(input_shape, stages, dense)
+    for message in write_outputs(
+        args.output_dir, header, source, overwrite=args.overwrite
+    ):
+        print(message)
 
-    with open(os.path.join(args.output_dir, "cnn_layout.h"), "w") as f:
-        f.write(header)
-    with open(os.path.join(args.output_dir, "cnn_layout.c"), "w") as f:
-        f.write(source)
-
-    print(f"  Input:  {input_shape[0]}x{input_shape[1]}x{input_shape[2]}")
-    for stage in stages:
-        shape = stage["out_shape"]
-        if stage["kind"] == "conv":
-            print(
-                f"  {stage['name']}: Conv2D({shape[0]}, {stage['kh']}x{stage['kw']}, "
-                f"pad {stage['ph']}, stride {stage['sh']}, {stage['af']}) -> {shape[0]}x{shape[1]}x{shape[2]}"
-            )
-        else:
-            print(
-                f"  {stage['name']}: MaxPool2D({stage['kh']}x{stage['kw']}, "
-                f"stride {stage['sh']}) -> {shape[0]}x{shape[1]}x{shape[2]}"
-            )
-    for n, layer in enumerate(dense):
-        print(f"  D{n}: Dense({layer['in_len']} -> {layer['neurons']}, {layer['af']})")
-    print("  Header file 'cnn_layout.h' generated successfully.")
-
-    for name in ("cnn_layout.h", "cnn_layout.c"):
-        try:
-            subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, name)], check=True)
-            print(f"  Formatted '{name}' with clang-format.")
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            print(f"  clang-format not available; skipping formatting of '{name}'.")
-
-    print("  Source file 'cnn_layout.c' generated successfully.")
     print("\nNext steps (C):")
-    print("  1) cnn_layout_t layout; cnn_layout_init(&layout);  /* applies training defaults */")
-    print("  2) layout.cnn.Init_Weights_Seeded(&layout.cnn, 0.0f, 1234u);")
-    print("  3) Train with layout.cnn.Step_* per sample; destroy with cnn_layout_destroy(&layout).")
+    for line in NEXT_STEPS_C:
+        print(line)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nCNN Layout Generator: forced close (Ctrl+C).", file=sys.stderr)
+        sys.exit(130)
+    except EOFError:
+        print("\nCNN Layout Generator: input closed; cancelled.", file=sys.stderr)
+        sys.exit(130)
