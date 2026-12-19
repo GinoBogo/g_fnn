@@ -765,10 +765,11 @@ def estimate_float_bytes(layers):
 
 NET_ROWS = 9  # dot rows in the network drawing
 NET_COL = 13  # character width of one layer column
+NET_ARROW = "───▶"  # layer-to-layer flow marker (fully connected)
 
 
 def render_network(layers, activations):
-    """Draw the network as columns of dots (large layers are abbreviated)."""
+    """Draw layers as dot columns joined by flow arrows (fully connected)."""
     last = len(layers) - 1
 
     def color(j):
@@ -785,15 +786,26 @@ def render_network(layers, activations):
         columns.append([" "] * (pad // 2) + cells + [" "] * (pad - pad // 2))
 
     mid = NET_COL // 2
+    trailing = NET_COL - mid - 1
+    arrow_row = NET_ROWS // 2
+    arrow_split = len(NET_ARROW) // 2
+    arrow_left = NET_ARROW[:arrow_split]
+    arrow_right = NET_ARROW[arrow_split:]
     text = Text()
     for r in range(NET_ROWS):
         for j, column in enumerate(columns):
-            cell = column[r]
-            link_left = j > 0 and cell == "●" and columns[j - 1][r] == "●"
-            link_right = j < last and cell == "●" and columns[j + 1][r] == "●"
-            text.append(("─" if link_left else " ") * mid, style="dim")
-            text.append(cell, style=f"bold {color(j)}")
-            text.append(("─" if link_right else " ") * (NET_COL - mid - 1), style="dim")
+            if j > 0 and r == arrow_row:
+                text.append(arrow_right + " " * (mid - len(arrow_right)), style="dim")
+            else:
+                text.append(" " * mid)
+            text.append(column[r], style=f"bold {color(j)}")
+            if j < last and r == arrow_row:
+                text.append(
+                    " " * (trailing - len(arrow_left)) + arrow_left,
+                    style="dim",
+                )
+            else:
+                text.append(" " * trailing)
         text.append("\n")
 
     text.append("\n")
