@@ -249,7 +249,7 @@ static bool Create(struct g_conv_t *self) {
     bool rvalue = (self != NULL);
 
     if (rvalue) {
-        rvalue = g_conv_check(self);
+        rvalue = self->Check(self);
 
         if (rvalue) {
             self->out_h   = _out_dim(self->in_h, self->kh, self->ph, self->sh);
@@ -664,36 +664,12 @@ static void Step_Backward(struct g_conv_t *self) {
 }
 
 /**
- * @brief Bind a convolution object's function pointers and reset its state.
- *
- * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-binding a live layer is unsupported.
- *
- * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
- */
-void g_conv_vtable(g_conv_t *self) {
-    if (self != NULL) {
-        _unsafe_reset(self);
-
-        self->Create        = Create;
-        self->Destroy       = Destroy;
-        self->Init_Weights  = Init_Weights;
-        self->Get_Weights   = Get_Weights;
-        self->Set_Weights   = Set_Weights;
-        self->Step_Forward  = Step_Forward;
-        self->Step_Errors   = Step_Errors;
-        self->Step_Adjust   = Step_Adjust;
-        self->Step_Backward = Step_Backward;
-    }
-}
-
-/**
  * @brief Validate a convolution layer's configuration and buffer views.
  *
  * @param[in] self  Convolution layer to validate.
  * @return true if and only if every invariant holds.
  */
-bool g_conv_check(const g_conv_t *self) {
+static bool Check(const struct g_conv_t *self) {
     bool rvalue = self != NULL;
 
     if (rvalue) {
@@ -793,5 +769,29 @@ bool g_conv_check(const g_conv_t *self) {
     return rvalue;
 }
 
+/**
+ * @brief Bind a convolution object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-binding a live layer is unsupported.
+ *
+ * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
+ */
+void g_conv_vtable(g_conv_t *self) {
+    if (self != NULL) {
+        _unsafe_reset(self);
+
+        self->Create        = Create;
+        self->Destroy       = Destroy;
+        self->Init_Weights  = Init_Weights;
+        self->Get_Weights   = Get_Weights;
+        self->Set_Weights   = Set_Weights;
+        self->Step_Forward  = Step_Forward;
+        self->Step_Errors   = Step_Errors;
+        self->Step_Adjust   = Step_Adjust;
+        self->Step_Backward = Step_Backward;
+        self->Check         = Check;
+    }
+}
 // -----------------------------------------------------------------------------
 // End of File

@@ -115,7 +115,7 @@ static bool Create(struct g_pool_t *self) {
     bool rvalue = (self != NULL);
 
     if (rvalue) {
-        rvalue = g_pool_check(self);
+        rvalue = self->Check(self);
 
         if (rvalue) {
             self->out_h = _out_dim(self->in_h, self->kh, self->sh);
@@ -275,33 +275,12 @@ static void Step_Backward(struct g_pool_t *self) {
 }
 
 /**
- * @brief Bind a pooling object's function pointers and reset its state.
- *
- * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-binding a live layer is unsupported.
- *
- * @param[in,out] self  Pooling object to link. NULL is tolerated (no-op).
- */
-void g_pool_vtable(g_pool_t *self) {
-    if (self != NULL) {
-        _unsafe_reset(self);
-
-        self->Create        = Create;
-        self->Destroy       = Destroy;
-        self->Step_Forward  = Step_Forward;
-        self->Step_Errors   = Step_Errors;
-        self->Step_Adjust   = Step_Adjust;
-        self->Step_Backward = Step_Backward;
-    }
-}
-
-/**
  * @brief Validate a pooling layer's configuration and buffer views.
  *
  * @param[in] self  Pooling layer to validate.
  * @return true if and only if every invariant holds.
  */
-bool g_pool_check(const g_pool_t *self) {
+static bool Check(const struct g_pool_t *self) {
     bool rvalue = self != NULL;
 
     if (rvalue) {
@@ -346,6 +325,28 @@ bool g_pool_check(const g_pool_t *self) {
     }
 
     return rvalue;
+}
+
+/**
+ * @brief Bind a pooling object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-binding a live layer is unsupported.
+ *
+ * @param[in,out] self  Pooling object to link. NULL is tolerated (no-op).
+ */
+void g_pool_vtable(g_pool_t *self) {
+    if (self != NULL) {
+        _unsafe_reset(self);
+
+        self->Create        = Create;
+        self->Destroy       = Destroy;
+        self->Step_Forward  = Step_Forward;
+        self->Step_Errors   = Step_Errors;
+        self->Step_Adjust   = Step_Adjust;
+        self->Step_Backward = Step_Backward;
+        self->Check         = Check;
+    }
 }
 
 // -----------------------------------------------------------------------------

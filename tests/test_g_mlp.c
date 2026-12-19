@@ -671,12 +671,14 @@ static void test_pages_check_alias(void) {
     const int               dims[] = {2, 3, 2};
     const g_act_func_type_t acts[] = {TANH, SIGMOID};
     Fixture                 f;
+    g_mlp_t                 net;
 
     CHECK(fixture_build(&f, dims, 2, acts, NULL, 0.01f) == 1, "pages_check: fixture");
-    CHECK(g_mlp_pages_check(&f.wrap) == true, "pages_check: valid chain accepted");
+    g_mlp_vtable(&net);
+    CHECK(net.Check(&net, &f.wrap) == true, "pages_check: valid chain accepted");
 
     f.pages[1].z.ptr = f.pages[0].z.ptr; // non-consecutive-style buffer sharing
-    CHECK(g_mlp_pages_check(&f.wrap) == false, "pages_check: shared z buffer rejected");
+    CHECK(net.Check(&net, &f.wrap) == false, "pages_check: shared z buffer rejected");
 
     fixture_free(&f);
 }
@@ -2063,20 +2065,20 @@ static void test_momentum_validation(void) {
     CHECK(fixture_build(&f, dims, 1, acts, NULL, 0.01f), "momentum: fixture");
 
     f.pages[0].momentum = 0.0f;
-    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0 accepted with velocity");
+    CHECK(f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: 0 accepted with velocity");
 
     f.pages[0].momentum = 0.9f;
-    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0.9 accepted with velocity");
+    CHECK(f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: 0.9 accepted with velocity");
 
     // momentum > 0 requires a caller-owned velocity buffer
     f.pages[0].velocity.ptr = NULL;
     f.pages[0].velocity.row = 0;
     f.pages[0].velocity.col = 0;
-    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: 0.9 without velocity rejected");
+    CHECK(!f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: 0.9 without velocity rejected");
 
     // momentum 0 allows NULL velocity (plain SGD path)
     f.pages[0].momentum = 0.0f;
-    CHECK(g_layer_page_check(&f.pages[0], 0), "momentum: 0 without velocity accepted");
+    CHECK(f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: 0 without velocity accepted");
 
     // restore velocity for the remaining invalid-momentum cases
     f.pages[0].velocity.ptr = f.st[0].velocity;
@@ -2084,13 +2086,13 @@ static void test_momentum_validation(void) {
     f.pages[0].velocity.col = 3;
 
     f.pages[0].momentum = -0.1f;
-    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: negative rejected");
+    CHECK(!f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: negative rejected");
 
     f.pages[0].momentum = 1.0f;
-    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: 1.0 rejected");
+    CHECK(!f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: 1.0 rejected");
 
     f.pages[0].momentum = NAN;
-    CHECK(!g_layer_page_check(&f.pages[0], 0), "momentum: NaN rejected");
+    CHECK(!f.layers[0].Check(&f.layers[0], &f.pages[0], 0), "momentum: NaN rejected");
 
     fixture_free(&f);
 }

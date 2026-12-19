@@ -249,7 +249,7 @@ static bool _resources_valid(const g_mlp_t *self, const g_pages_t *pages) {
 /**
  * @brief Create one layer per page using caller-owned resources.
  *
- * Validates the page array (g_mlp_pages_check), the caller-owned resources
+ * Validates the page array (g_mlp.Check), the caller-owned resources
  * (layers/neurons/layers_len and no page overlap) and every page before
  * releasing any previous safe configuration (so an invalid re-Create leaves a
  * valid network intact). It then vtable's every layer, binds the caller-owned
@@ -267,16 +267,32 @@ static bool Create(struct g_mlp_t *self, g_pages_t *pages) {
     bool rvalue = self != NULL;
 
     if (rvalue) {
-        rvalue = g_mlp_pages_check(pages);
+        rvalue = self->Check(self, pages);
     }
 
     if (rvalue) {
         rvalue = _resources_valid(self, pages);
     }
 
+    // Validate every page through its layer's vtable before creating any layer.
+    // Layers are linked first so their Check members are available; no state is
+    // created yet, so a validation failure leaves the network untouched (matching
+    // the pre-vtable behavior where g_layer.Check ran before any Create).
     if (rvalue) {
-        for (int k = 0; rvalue && (k < pages->len); ++k) {
-            rvalue = g_layer_page_check(&pages->ptr[k], k);
+        const int L = pages->len;
+        g_layer_t *layers = self->resources.layers;
+
+        self->pages      = pages;
+        self->layers.ptr = layers;
+        self->layers.len = L;
+        self->_is_safe   = false;
+
+        for (int k = 0; k < L; ++k) {
+            g_layer_vtable(&layers[k]);
+        }
+
+        for (int k = 0; rvalue && (k < L); ++k) {
+            rvalue = layers[k].Check(&layers[k], &pages->ptr[k], k);
         }
     }
 
@@ -286,16 +302,6 @@ static bool Create(struct g_mlp_t *self, g_pages_t *pages) {
 
     if (rvalue) {
         const int L = pages->len;
-
-        self->pages      = pages;
-        self->layers.ptr = self->resources.layers;
-        self->layers.len = L;
-        self->_is_safe   = false;
-
-        // Link every layer first, so Destroy is safe on any failure below.
-        for (int k = 0; k < L; ++k) {
-            g_layer_vtable(&self->layers.ptr[k]);
-        }
 
         for (int k = 0; k < L; ++k) {
             g_layer_t *layer = &self->layers.ptr[k];
@@ -684,53 +690,21 @@ static void Step_Backward(struct g_mlp_t *self) {
 }
 
 /**
- * @brief Bind a network object's function pointers and reset its state.
- *
- * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-binding a live network is unsupported. Clears @c pages, empties @c layers
- * and clears @c _is_safe.
- *
- * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
- */
-void g_mlp_vtable(g_mlp_t *self) {
-    if (self != NULL) {
-        // variables & intrinsic
-        _unsafe_reset(self);
-
-        // functions
-        self->Create              = Create;
-        self->Destroy             = Destroy;
-        self->Init_Weights        = Init_Weights;
-        self->Init_Weights_Seeded = Init_Weights_Seeded;
-        self->Get_Weights         = Get_Weights;
-        self->Set_Weights         = Set_Weights;
-        self->Get_Layer_Weights   = Get_Layer_Weights;
-        self->Set_Layer_Weights   = Set_Layer_Weights;
-        self->Step_Forward        = Step_Forward;
-        self->Step_Errors         = Step_Errors;
-        self->Step_Adjust         = Step_Adjust;
-        self->Step_Backward       = Step_Backward;
-
-        // loss / scheduling
-        self->loss_type       = LOSS_MSE;
-        self->lr_decay        = 1.0f;
-        self->lr_multiplier   = 1.0f;
-        self->samples_trained = 0;
-    }
-}
-
-/**
  * @brief Validate a page array before network creation.
  *
  * Requires at least two pages (@c len > 1), consecutive chaining (@c y[k].ptr
  * == x[k+1].ptr with equal lengths), and no other cross-page buffer sharing:
  * the chained @c y/@c x pair is the sole permitted alias between distinct pages.
+ * @c dy_dz, @c de_dy, @c velocity and @c af_args are included in the scan, so
+ * caller-owned scratch/velocity buffers must not be shared across pages.
  *
+ * @param[in] self   Network object (bound via g_mlp_vtable).
  * @param[in] pages  Page array to validate.
  * @return true if and only if all conditions hold. Per-page invariants are
- *         checked separately during creation (g_layer_page_check).
+ *         checked separately during creation (g_layer.Check).
  */
-bool g_mlp_pages_check(const g_pages_t *pages) {
+static bool Check(const struct g_mlp_t *self, const g_pages_t *pages) {
+    (void)self;
     bool rvalue = pages != NULL;
 
     if (rvalue) {
@@ -779,6 +753,43 @@ bool g_mlp_pages_check(const g_pages_t *pages) {
     }
 
     return rvalue;
+}
+
+/**
+ * @brief Bind a network object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-binding a live network is unsupported. Clears @c pages, empties @c layers
+ * and clears @c _is_safe.
+ *
+ * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
+ */
+void g_mlp_vtable(g_mlp_t *self) {
+    if (self != NULL) {
+        // variables & intrinsic
+        _unsafe_reset(self);
+
+        // functions
+        self->Create              = Create;
+        self->Destroy             = Destroy;
+        self->Init_Weights        = Init_Weights;
+        self->Init_Weights_Seeded = Init_Weights_Seeded;
+        self->Get_Weights         = Get_Weights;
+        self->Set_Weights         = Set_Weights;
+        self->Get_Layer_Weights   = Get_Layer_Weights;
+        self->Set_Layer_Weights   = Set_Layer_Weights;
+        self->Step_Forward        = Step_Forward;
+        self->Step_Errors         = Step_Errors;
+        self->Step_Adjust         = Step_Adjust;
+        self->Step_Backward       = Step_Backward;
+        self->Check               = Check;
+
+        // loss / scheduling
+        self->loss_type       = LOSS_MSE;
+        self->lr_decay        = 1.0f;
+        self->lr_multiplier   = 1.0f;
+        self->samples_trained = 0;
+    }
 }
 
 // -----------------------------------------------------------------------------

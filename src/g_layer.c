@@ -217,7 +217,7 @@ static void _destroy_neurons(g_layer_t *self) {
 /**
  * @brief Create the neurons of @p page's layer and bind the layer to it.
  *
- * Validates the page (g_layer_page_check) and the caller-owned neuron array
+ * Validates the page (g_layer.Check) and the caller-owned neuron array
  * (@c self->neurons: non-NULL, one neuron per @c page->y.len, no overlap with
  * any page buffer), then links every neuron before creating any (so Destroy is
  * safe on partial failure), creates each neuron and stores the page/velocity
@@ -245,7 +245,7 @@ static bool Create(struct g_layer_t *self, g_page_t *page, int l_id) {
     }
 
     if (rvalue) {
-        rvalue = g_layer_page_check(page, l_id);
+        rvalue = self->Check(self, page, l_id);
     }
 
     if (rvalue) {
@@ -733,50 +733,25 @@ static void Step_Backward(struct g_layer_t *self) {
 }
 
 /**
- * @brief Bind a layer object's function pointers and reset its state.
- *
- * Must be called exactly once before Create/Destroy (or again after Destroy);
- * re-binding a live layer is unsupported. Clears @c page, sets @c l_id to -1,
- * empties @c neurons and clears @c _is_safe and the step-order flags.
- *
- * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
- */
-void g_layer_vtable(g_layer_t *self) {
-    if (self != NULL) {
-        // variables & intrinsic
-        _unsafe_reset(self);
-
-        // functions
-        self->Create        = Create;
-        self->Destroy       = Destroy;
-        self->Init_Weights  = Init_Weights;
-        self->Get_Weights   = Get_Weights;
-        self->Set_Weights   = Set_Weights;
-        self->Step_Forward  = Step_Forward;
-        self->Step_Errors   = Step_Errors;
-        self->Step_Adjust   = Step_Adjust;
-        self->Step_Backward = Step_Backward;
-    }
-}
-
-/**
  * @brief Validate a page against every layer invariant.
  *
  * Checks (a snapshot at Create time; buffers must not be resized or re-aliased
  * afterwards): @p page and its @c x/@c w/@c z/@c y/@c dy_dz/ @c de_dy buffers
  * are non-NULL; @c page->l_id == @p l_id; no aliasing among @c x, @c z, @c y,
- * @c dy_dz, @c de_dy, @c af_args and any @c w row; @c x.len > 0; @c w.col ==
- * x.len + 1 (bias in the last column); @c w.row == z.len == y.len > 0; @c
- * dy_dz.len == z.len; @c de_dy.len == y.len; known activation type; finite,
- * non-negative @c lr and @c mse; finite @c momentum in [0, 1); and the
+ * @c dy_dz, @c de_dy, @c velocity, @c af_args and any @c w row; @c x.len > 0;
+ * @c w.col == x.len + 1 (bias in the last column); @c w.row == z.len == y.len
+ * > 0; @c dy_dz.len == z.len; @c de_dy.len == y.len; known activation type;
+ * finite, non-negative @c lr and @c mse; finite @c momentum in [0, 1); and the
  * per-activation @c af_args requirements (LEAKY_RELU/ELU: len >= 1, PRELU:
  * len == y.len, SOFTMAX: len >= 2, always with a non-NULL pointer).
  *
+ * @param[in] self  Layer object (bound via g_layer_vtable).
  * @param[in] page  Page to validate.
  * @param[in] l_id  Expected layer index.
  * @return true if and only if every invariant holds.
  */
-bool g_layer_page_check(const g_page_t *page, int l_id) {
+static bool Check(const struct g_layer_t *self, const struct g_page_t *page, int l_id) {
+    (void)self;
     bool rvalue = page != NULL;
 
     if (rvalue) {
@@ -915,6 +890,34 @@ bool g_layer_page_check(const g_page_t *page, int l_id) {
     }
 
     return rvalue;
+}
+
+/**
+ * @brief Bind a layer object's function pointers and reset its state.
+ *
+ * Must be called exactly once before Create/Destroy (or again after Destroy);
+ * re-binding a live layer is unsupported. Clears @c page, sets @c l_id to -1,
+ * empties @c neurons and clears @c _is_safe and the step-order flags.
+ *
+ * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
+ */
+void g_layer_vtable(g_layer_t *self) {
+    if (self != NULL) {
+        // variables & intrinsic
+        _unsafe_reset(self);
+
+        // functions
+        self->Create        = Create;
+        self->Destroy       = Destroy;
+        self->Init_Weights  = Init_Weights;
+        self->Get_Weights   = Get_Weights;
+        self->Set_Weights   = Set_Weights;
+        self->Step_Forward  = Step_Forward;
+        self->Step_Errors   = Step_Errors;
+        self->Step_Adjust   = Step_Adjust;
+        self->Step_Backward = Step_Backward;
+        self->Check         = Check;
+    }
 }
 
 // -----------------------------------------------------------------------------

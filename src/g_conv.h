@@ -188,6 +188,14 @@ typedef struct g_conv_t {
      */
     void (*Step_Backward)(struct g_conv_t *self);
 
+    /**
+     * @brief Validate the layer and compute its output dimensions.
+     *
+     * @param[in] self  Convolution layer to validate.
+     * @return true if and only if every invariant holds.
+     */
+    bool (*Check)(const struct g_conv_t *self);
+
     // intrinsic
     bool _is_safe;  ///< Layer passed validation and Create.
     bool _fwd_done; ///< Step_Forward ran since last Backward.
@@ -209,21 +217,6 @@ typedef struct g_conv_t {
  * @param[in,out] self  Convolution object to link. NULL is tolerated (no-op).
  */
 extern void g_conv_vtable(g_conv_t *self);
-
-/**
- * @brief Validate a convolution layer's configuration and buffer views.
- *
- * Checks positive dimensions, valid stride/padding and computed output sizes,
- * exact tensor shapes, weight and bias lengths, activation support (including
- * the LEAKY_RELU/ELU @c af_args requirement), finite non-negative @c lr and
- * @c mse, finite @c momentum in [0, 1), the optional @c velocity shape and the
- * learning-rate schedule fields, and no unsafe aliasing between buffers and
- * parameters.
- *
- * @param[in] self  Convolution layer to validate.
- * @return true if and only if every invariant holds.
- */
-extern bool g_conv_check(const g_conv_t *self);
 
 #endif // G_CONV_H
 

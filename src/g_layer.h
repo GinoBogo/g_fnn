@@ -144,6 +144,16 @@ typedef struct g_layer_t {
      */
     void (*Step_Backward)(struct g_layer_t *self);
 
+    /**
+     * @brief Validate a page against every layer invariant.
+     *
+     * @param[in] self  Layer object (bound via g_layer_vtable).
+     * @param[in] page  Page to validate.
+     * @param[in] l_id  Expected layer index.
+     * @return true if and only if every invariant holds.
+     */
+    bool (*Check)(const struct g_layer_t *self, const struct g_page_t *page, int l_id);
+
     // intrinsic
     bool _is_safe;  ///< Layer passed validation and Create.
     bool _fwd_done; ///< Step_Forward ran since last Backward.
@@ -173,27 +183,6 @@ typedef struct g_layers_t {
  * @param[in,out] self  Layer object to link. NULL is tolerated (no-op).
  */
 extern void g_layer_vtable(g_layer_t *self);
-
-/**
- * @brief Validate a page against every layer invariant.
- *
- * Checks (a snapshot at Create time; buffers must not be resized or re-aliased
- * afterwards): @p page and its @c x/@c w/@c z/@c y/@c dy_dz/ @c de_dy buffers
- * are non-NULL; @c page->l_id == @p l_id; no aliasing among @c x, @c z, @c y,
- * @c dy_dz, @c de_dy, @c velocity, @c af_args and any @c w row (the caller-owned
- * velocity buffer is included); @c x.len > 0; @c w.col == x.len + 1 (bias in
- * the last column); @c w.row == z.len == y.len > 0; @c dy_dz.len == z.len; @c
- * de_dy.len == y.len; known activation type; finite, non-negative @c lr and @c
- * mse; finite @c momentum in [0, 1); @c velocity present and shape-matching @c
- * w when @c momentum > 0 (plain SGD with momentum == 0 allows a NULL velocity);
- * and the per-activation @c af_args requirements (LEAKY_RELU/ELU: len >= 1,
- * PRELU: len == y.len, SOFTMAX: len >= 2, always with a non-NULL pointer).
- *
- * @param[in] page  Page to validate.
- * @param[in] l_id  Expected layer index.
- * @return true if and only if every invariant holds.
- */
-extern bool g_layer_page_check(const g_page_t *page, int l_id);
 
 #endif // G_LAYER_H
 

@@ -109,6 +109,14 @@ typedef struct g_pool_t {
      */
     void (*Step_Backward)(struct g_pool_t *self);
 
+    /**
+     * @brief Validate the layer and compute its output dimensions.
+     *
+     * @param[in,out] self  Linked pooling layer to create.
+     * @return true on success; false if validation fails.
+     */
+    bool (*Check)(const struct g_pool_t *self);
+
     // intrinsic
     bool _is_safe;  ///< Layer passed validation and Create.
     bool _fwd_done; ///< Step_Forward ran since last Backward.
@@ -128,18 +136,6 @@ typedef struct g_pool_t {
  * @param[in,out] self  Pooling object to link. NULL is tolerated (no-op).
  */
 extern void g_pool_vtable(g_pool_t *self);
-
-/**
- * @brief Validate a pooling layer's configuration and buffer views.
- *
- * Checks positive dimensions, non-overlapping or overlapping stride/kernel
- * geometry, computed output sizes, exact tensor shapes, a non-NULL @c argmax
- * buffer, and no unsafe aliasing between buffers.
- *
- * @param[in] self  Pooling layer to validate.
- * @return true if and only if every invariant holds.
- */
-extern bool g_pool_check(const g_pool_t *self);
 
 #endif // G_POOL_H
 

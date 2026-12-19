@@ -170,6 +170,20 @@ typedef struct g_cnn_t {
      */
     void (*Step_Backward)(struct g_cnn_t *self);
 
+    /**
+     * @brief Validate the stage stack and the dense head pages.
+     *
+     * Checks forward/backward buffer chaining across stages and delegates the
+     * dense head pages to @c dense.Check.
+     *
+     * @param[in] self        CNN runner to validate.
+     * @param[in] stages      Stage array.
+     * @param[in] stages_len  Number of stages.
+     * @param[in] pages       Dense head pages.
+     * @return true if and only if every chain invariant holds.
+     */
+    bool (*Check)(const struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, g_pages_t *pages);
+
     // intrinsic
     bool _is_safe;  ///< Runner passed Create.
     bool _fwd_done; ///< Step_Forward ran since last Backward.

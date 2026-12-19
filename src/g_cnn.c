@@ -93,53 +93,6 @@ static bool _tensor_dims_eq(const f_tensor_t *a, const f_tensor_t *b) {
 }
 
 /**
- * @brief Validate forward and backward buffer chaining for a stage stack.
- *
- * @param[in] stages      Stage array.
- * @param[in] stages_len  Number of stages.
- * @param[in] pages       Dense head pages.
- * @return true if every chain invariant holds.
- */
-static bool _chain_check(g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
-    bool rvalue = (stages != NULL) && (stages_len > 0) && g_mlp_pages_check(pages);
-
-    _stage_ref_t prev;
-    bool         have_prev = false;
-
-    for (int k = 0; rvalue && (k < stages_len); ++k) {
-        _stage_ref_t cur;
-
-        rvalue = _stage_ref(&stages[k], &cur);
-
-        if (rvalue && have_prev) {
-            rvalue = (cur.x->ptr != NULL) && (cur.x->ptr == prev.y->ptr) && _tensor_dims_eq(cur.x, prev.y);
-        }
-
-        if (rvalue && have_prev) {
-            rvalue = (prev.de_dy->ptr != NULL) &&           //
-                     (cur.de_dx->ptr != NULL) &&            //
-                     (prev.de_dy->ptr == cur.de_dx->ptr) && //
-                     _tensor_dims_eq(prev.de_dy, cur.de_dx);
-        }
-
-        if (rvalue) {
-            prev      = cur;
-            have_prev = true;
-        }
-    }
-
-    if (rvalue && have_prev) {
-        const int last_len = f_tensor_len(prev.y);
-
-        rvalue = (prev.y->ptr != NULL) && (prev.de_dy->ptr != NULL) && (last_len > 0);
-        rvalue = rvalue && (pages->ptr[0].x.ptr == prev.y->ptr);
-        rvalue = rvalue && (pages->ptr[0].x.len == last_len);
-    }
-
-    return rvalue;
-}
-
-/**
  * @brief Compute the dense head's input gradient from its first page.
  *
  * Mirrors g_layer Step_Errors: dE/dx[i] = sum_j W[j][i] * dE/dz[j], with the
@@ -467,7 +420,7 @@ static bool Create(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, 
     }
 
     if (rvalue) {
-        rvalue = _chain_check(stages, stages_len, pages);
+        rvalue = self->Check(self, stages, stages_len, pages);
     }
 
     if (rvalue) {
@@ -826,6 +779,54 @@ static void Step_Backward(struct g_cnn_t *self) {
 }
 
 /**
+ * @brief Validate forward and backward buffer chaining for a stage stack.
+ *
+ * @param[in] self        CNN runner (dense head's Check validates the pages).
+ * @param[in] stages      Stage array.
+ * @param[in] stages_len  Number of stages.
+ * @param[in] pages       Dense head pages.
+ * @return true if every chain invariant holds.
+ */
+static bool Check(const struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, g_pages_t *pages) {
+    bool rvalue = (stages != NULL) && (stages_len > 0) && self->dense.Check(&self->dense, pages);
+
+    _stage_ref_t prev;
+    bool         have_prev = false;
+
+    for (int k = 0; rvalue && (k < stages_len); ++k) {
+        _stage_ref_t cur;
+
+        rvalue = _stage_ref(&stages[k], &cur);
+
+        if (rvalue && have_prev) {
+            rvalue = (cur.x->ptr != NULL) && (cur.x->ptr == prev.y->ptr) && _tensor_dims_eq(cur.x, prev.y);
+        }
+
+        if (rvalue && have_prev) {
+            rvalue = (prev.de_dy->ptr != NULL) &&           //
+                     (cur.de_dx->ptr != NULL) &&            //
+                     (prev.de_dy->ptr == cur.de_dx->ptr) && //
+                     _tensor_dims_eq(prev.de_dy, cur.de_dx);
+        }
+
+        if (rvalue) {
+            prev      = cur;
+            have_prev = true;
+        }
+    }
+
+    if (rvalue && have_prev) {
+        const int last_len = f_tensor_len(prev.y);
+
+        rvalue = (prev.y->ptr != NULL) && (prev.de_dy->ptr != NULL) && (last_len > 0);
+        rvalue = rvalue && (pages->ptr[0].x.ptr == prev.y->ptr);
+        rvalue = rvalue && (pages->ptr[0].x.len == last_len);
+    }
+
+    return rvalue;
+}
+
+/**
  * @brief Bind a CNN runner object's function pointers and reset its state.
  *
  * @param[in,out] self  CNN runner object to link. NULL is tolerated (no-op).
@@ -851,6 +852,7 @@ void g_cnn_vtable(g_cnn_t *self) {
         self->Step_Errors         = Step_Errors;
         self->Step_Adjust         = Step_Adjust;
         self->Step_Backward       = Step_Backward;
+        self->Check               = Check;
     }
 }
 

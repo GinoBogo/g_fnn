@@ -24,7 +24,7 @@
  * - Ownership: layer array, per-layer neuron arrays, and momentum velocity are
  *   caller-owned. Configure self->resources (after g_mlp_vtable()) and pages
  *   before Create(). MLP never allocates/frees them. momentum > 0 on a page
- *   requires a matching caller-owned velocity (see g_layer_page_check()).
+ *   requires a matching caller-owned velocity (see g_layer.Check()).
  *
  * - Re-Create/Destroy: re-Create requires re-configuring self->resources.
  *   Destroy() clears bound views but not caller-owned buffers.
@@ -196,6 +196,16 @@ typedef struct g_mlp_t {
      */
     void (*Step_Backward)(struct g_mlp_t *self);
 
+    /**
+     * @brief Validate a page array before network creation.
+     *
+     * @param[in] self   Network object (bound via g_mlp_vtable).
+     * @param[in] pages  Page array to validate.
+     * @return true if and only if all conditions hold. Per-page invariants are
+     *         checked separately during creation (g_layer.Check).
+     */
+    bool (*Check)(const struct g_mlp_t *self, const g_pages_t *pages);
+
     // intrinsic
     bool _is_safe;  ///< Network passed Create.
     bool _fwd_done; ///< Step_Forward ran since last Backward.
@@ -225,21 +235,6 @@ typedef struct g_mlps_t {
  * @param[in,out] self  Network object to link. NULL is tolerated (no-op).
  */
 extern void g_mlp_vtable(g_mlp_t *self);
-
-/**
- * @brief Validate a page array before network creation.
- *
- * Requires at least two pages (@c len > 1), consecutive chaining (@c y[k].ptr
- * == x[k+1].ptr with equal lengths), and no other cross-page buffer sharing:
- * the chained @c y/@c x pair is the sole permitted alias between distinct pages.
- * @c dy_dz, @c de_dy, @c velocity and @c af_args are included in the scan, so
- * caller-owned scratch/velocity buffers must not be shared across pages.
- *
- * @param[in] pages  Page array to validate.
- * @return true if and only if all conditions hold. Per-page invariants are
- *         checked separately during creation (g_layer_page_check).
- */
-extern bool g_mlp_pages_check(const g_pages_t *pages);
 
 #endif // G_MLP_H
 
