@@ -102,29 +102,6 @@ static bool _layer_update_safe(const g_layer_t *self) {
 }
 
 /**
- * @brief Return this layer's expected weight count.
- *
- * @param[in] self  Layer to inspect; may be NULL.
- * @return @c w.row * w.col, or 0 if the layer or weight dimensions are invalid.
- */
-static int _layer_weights_count(const g_layer_t *self) {
-    int rvalue = 0;
-
-    if ((self != NULL) && self->_is_safe && (self->page != NULL) && //
-        (self->page->w.ptr != NULL) && (self->page->w.row > 0) &&   //
-        (self->page->w.col > 0)) {
-        const int row = self->page->w.row;
-        const int col = self->page->w.col;
-
-        if (row <= (INT_MAX / col)) {
-            rvalue = row * col;
-        }
-    }
-
-    return rvalue;
-}
-
-/**
  * @brief Check that every value in a float buffer is finite.
  *
  * @param[in] src    Buffer to inspect.
