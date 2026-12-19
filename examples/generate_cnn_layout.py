@@ -1131,6 +1131,23 @@ def clang_format(path):
         return False
 
 
+def clang_format_text(text, filename):
+    """Return clang-formatted C text, or the original text when unavailable."""
+    if not clang_format_available():
+        return text
+    try:
+        result = subprocess.run(
+            ["clang-format", f"--assume-filename={filename}"],
+            input=text,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return text
+    return result.stdout or text
+
+
 def write_outputs(output_dir, header, source, overwrite=False):
     """Write cnn_layout.h/.c into output_dir. Returns the status lines to show."""
     messages = []
@@ -2236,12 +2253,14 @@ if TEXTUAL_AVAILABLE:
                     params["lr_decay"],
                     params["lr_multiplier"],
                 )
+                header_preview = clang_format_text(header, CNN_HEADER_NAME)
+                source_preview = clang_format_text(source, CNN_SOURCE_NAME)
                 dark = getattr(getattr(self, "current_theme", None), "dark", True)
                 theme = "monokai" if dark else "default"
                 background = self.get_css_variables().get("background", "#121212")
                 hview.update(
                     Syntax(
-                        header,
+                        header_preview,
                         "c",
                         theme=theme,
                         line_numbers=True,
@@ -2250,7 +2269,7 @@ if TEXTUAL_AVAILABLE:
                 )
                 cview.update(
                     Syntax(
-                        source,
+                        source_preview,
                         "c",
                         theme=theme,
                         line_numbers=True,
