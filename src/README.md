@@ -250,7 +250,7 @@ Simple, beginner-friendly docs for each module:
 
 - [`g_mlp_7segment_led`](../examples/g_mlp_7segment_led/README.md) — 7-segment LED digit recognition
 - [`g_mlp_iris`](../examples/g_mlp_iris/README.md) — Iris flower classification
-- [`g_mlp_cnn_shapes`](../examples/g_mlp_cnn_shapes/README.md) — CNN shape classification
+- [`g_cnn_shapes`](../examples/g_cnn_shapes/README.md) — CNN shape classification
 
 ---
 

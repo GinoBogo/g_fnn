@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.10)
 
-project(g_mlp_cnn_shapes VERSION 1.0)
+project(g_cnn_shapes VERSION 1.0)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -19,7 +19,7 @@ include_directories(
 )
 
 add_executable(
-    "g_mlp_cnn_shapes"
+    "g_cnn_shapes"
     "../data_reader.c"
     "../data_writer.c"
     "../../src/g_page.c"
@@ -34,6 +34,6 @@ add_executable(
     "main.c"
 )
 
-target_link_libraries("g_mlp_cnn_shapes" m)
+target_link_libraries("g_cnn_shapes" m)
 
-# target_compile_definitions(g_mlp_cnn_shapes PUBLIC MY_MACRO=1)
+# target_compile_definitions(g_cnn_shapes PUBLIC MY_MACRO=1)

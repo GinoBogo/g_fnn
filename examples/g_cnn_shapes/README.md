@@ -59,15 +59,15 @@ From the repository root (after building; see [`../README.md`](../README.md)):
 ```sh
 cd build
 
-./examples/g_mlp_cnn_shapes/g_mlp_cnn_shapes -t -w cnn_weights_init.cfg \
-    -d ../examples/g_mlp_cnn_shapes/cnn_dataset.set1 \
-    -s ../examples/g_mlp_cnn_shapes/cnn_outputs.set1 \
+./examples/g_cnn_shapes/g_cnn_shapes -t -w cnn_weights_init.cfg \
+    -d ../examples/g_cnn_shapes/cnn_dataset.set1 \
+    -s ../examples/g_cnn_shapes/cnn_outputs.set1 \
     -x cnn_weights_trained.cfg
 
-./examples/g_mlp_cnn_shapes/g_mlp_cnn_shapes -v \
+./examples/g_cnn_shapes/g_cnn_shapes -v \
     -w cnn_weights_trained.cfg \
-    -d ../examples/g_mlp_cnn_shapes/cnn_dataset.set2 \
-    -s ../examples/g_mlp_cnn_shapes/cnn_outputs.set2
+    -d ../examples/g_cnn_shapes/cnn_dataset.set2 \
+    -s ../examples/g_cnn_shapes/cnn_outputs.set2
 ```
 
 Training initializes random weights when the `-w` file is missing, trains
