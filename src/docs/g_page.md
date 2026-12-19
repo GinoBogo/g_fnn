@@ -1,33 +1,33 @@
-# `g_page` — shared data containers and settings
+# `g_page` — shared data types and page setup
 
 ## What it is
-`g_page` defines the basic data types used by the library.
+`g_page.h` defines the basic data types used by the library.
 
-It is not a "layer" or "neuron" by itself. Instead, it provides simple containers and settings that other modules use.
+It is not a neuron, layer, or network. It provides simple containers and settings.
 
-The most important type is `g_page_t`: a page holds the buffers and settings for one layer (inputs, weights, outputs, gradients, learning rate, activation, etc.).
+The main type is `g_page_t`: it holds buffers and settings for one layer (inputs, weights, outputs, gradients, learning values, activation info).
 
 ## What it is for
 Use `g_page` types to:
-- store arrays (`f_vector_t`) and matrices (`f_matrix_t`)
-- store 2D feature maps (`f_tensor_t`, CHW layout)
+- store float arrays (`f_vector_t`) and matrices (`f_matrix_t`)
+- store CNN feature maps (`f_tensor_t`, CHW layout)
 - describe one layer's working memory (`g_page_t`)
-- choose activation/loss types (`g_act_func_type_t`, `g_loss_type_t`)
+- choose activation and loss types (`g_act_func_type_t`, `g_loss_type_t`)
 
-## Main types (simple explanation)
-- `f_vector_t`: a list of floats (`ptr`, `len`).
-- `f_matrix_t`: a 2D float table (`ptr`, `row`, `col`).
-- `f_tensor_t`: a 3D float block for CNN data (`ptr`, `c`, `h`, `w`) in CHW order.
-- `g_act_func_args_t`: extra numbers for some activations (for example Leaky ReLU/PReLU).
-- `g_page_t`: one layer's "work page" (buffers + learning settings + activation info).
-- `g_pages_t`: an array of pages.
+## Main types
+- `f_vector_t`: float array view (`ptr`, `len`).
+- `f_matrix_t`: row-major matrix view (`ptr`, `row`, `col`).
+- `f_tensor_t`: CHW tensor view (`ptr`, `c`, `h`, `w`).
+- `g_act_func_args_t`: activation arguments (for example alpha/scratch values).
+- `g_page_t`: one layer page (buffers + training state + activation).
+- `g_pages_t`: array of pages.
 
 ## Helpful functions
-- `f_matrix_row(...)`: gets a pointer to a matrix row.
-- `f_matrix_at(...)`: gets a pointer to one matrix element.
-- `f_tensor_len(...)`: returns how many numbers are in a tensor.
-- `f_tensor_at(...)`: gets a pointer to one tensor element.
-- `g_page_reset(...)`: clears a page to an empty/invalid state (does not free buffers).
+- `f_matrix_row(...)`: pointer to a matrix row.
+- `f_matrix_at(...)`: pointer to one matrix element.
+- `f_tensor_len(...)`: number of tensor elements.
+- `f_tensor_at(...)`: pointer to one tensor element.
+- `g_page_reset(...)`: resets a page view to an empty/invalid state.
 
 ## Small example (simplified)
 ```c
@@ -39,12 +39,12 @@ g_page_reset(&page);
 page.l_id = 0;
 page.x.ptr = input_buf;   page.x.len = 2;
 page.y.ptr = output_buf;  page.y.len = 3;
-/* set w, z, dy_dz, de_dy, activation, lr, etc. too */
+/* also set w, z, dy_dz, de_dy, activation, lr, etc. */
 ```
 
 ## Common mistakes / tips
-- The library does **not** own your buffers. You allocate and manage them.
-- `g_page_reset()` only clears the page's view; it does not free or zero your memory.
-- Make sure buffer sizes match what the layer/network expects.
-- For tensors, data is stored in CHW order: `(channel * h + row) * w + column`.
-- Use `g_page` to prepare data correctly before calling `Create()` on layers/networks.
+- The library does not own your buffers. You allocate and manage them.
+- `g_page_reset()` clears the page view only; it does not free or zero your buffers.
+- Make sure sizes match what the layer/network expects.
+- Tensor layout is CHW: `(channel * h + row) * w + column`.
+- Prepare pages carefully before calling `Create()` on layers/networks.

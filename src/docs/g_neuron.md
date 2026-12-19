@@ -1,76 +1,69 @@
 # `g_neuron` — one neuron
 
 ## What it is
-`g_neuron` is the smallest building block in this library.
-A neuron takes input numbers, uses weights and a bias, and produces one output number.
+`g_neuron_t` is the smallest compute unit in this library.
 
-In this project, a neuron does **not** own its big data buffers.
-It works on a shared `g_page_t` (a page that stores inputs, weights, outputs, etc.).
+It computes one output value from one row of weights plus a bias.
+It does not own buffers. It works on a shared `g_page_t`.
 
 ## What it is for
-Use `g_neuron` when you need the low-level neuron calculation.
+Use `g_neuron` when you need low-level neuron math.
 
-Most people will not use it directly. Usually `g_layer` creates and manages neurons for you.
-`g_neuron` is useful if you want to understand or control the smallest step.
+Most users should use `g_layer` or `g_mlp` instead.
 
 ## How it works (simple flow)
-1. **Bind** the neuron object (`g_neuron_vtable`).
-2. **Create** it with a page and neuron index (`Create`).
+1. **Bind** the neuron: `g_neuron_vtable(&neuron)`.
+2. **Create** it with a page and neuron index: `neuron.Create(&neuron, &page, n_id)`.
 3. Run forward steps:
-   - `Step_Forward_Z` calculates `z = W*x + b`
-   - `Step_Forward_Y` applies the activation function and calculates `y` and `dy/dz`
-4. **Destroy** it when done (`Destroy`).
+   - `Step_Forward_Z(...)` computes `z = W*x + b`
+   - `Step_Forward_Y(...)` computes activation output `y` and `dy/dz`
+4. **Destroy** when done: `neuron.Destroy(&neuron)`.
 
 ## Main parts
-- `n_id`: which neuron this is inside the page/layer.
-- `page`: pointer to the shared page with buffers and settings.
-- `Create(...)`: checks the page/index and connects the neuron to that page.
-- `Destroy(...)`: resets the neuron state (it does not free memory).
+- `n_id`: neuron index in the page/layer.
+- `page`: shared page with buffers and settings.
+- `Create(...)`: validates input and binds the neuron to the page.
+- `Destroy(...)`: resets neuron state. It does **not** free memory.
 - `Step_Forward_Z(...)`: computes the weighted sum.
-- `Step_Forward_Y(...)`: computes the activation output.
+- `Step_Forward_Y(...)`: computes activation output.
 
 ## Small example (simplified)
 ```c
 #include "g_neuron.h"
 #include "g_page.h"
 
-/* Caller-owned buffers: 1 neuron, 2 inputs (+ 1 bias weight). */
-float x_buf[]   = {1.0f, 2.0f};
-float w_buf[]   = {0.5f, -1.0f, 0.1f}; /* w0, w1, bias */
-float z_buf[1]  = {0.0f};
-float y_buf[1]  = {0.0f};
-float dy_buf[1] = {0.0f};
+enum { IN = 2, OUT = 1 };
 
-/* Page creation / setup. */
+/* Caller-owned buffers. */
+float x[IN] = {1.0f, 2.0f};
+float w[OUT * (IN + 1)] = {0.5f, -1.0f, 0.1f}; /* w0, w1, bias */
+float z[OUT] = {0.0f};
+float y[OUT] = {0.0f};
+float dy_dz[OUT] = {0.0f};
+
+/* Page setup. */
 g_page_t page;
 g_page_reset(&page);
-page.x.ptr     = x_buf;
-page.x.len     = 2;
-page.w.ptr     = w_buf;
-page.w.row     = 1;
-page.w.col     = 3; /* x.len + 1 (bias) */
-page.z.ptr     = z_buf;
-page.z.len     = 1;
-page.y.ptr     = y_buf;
-page.y.len     = 1;
-page.dy_dz.ptr = dy_buf;
-page.dy_dz.len = 1;
-page.af_type   = RELU; /* Create() resolves af_call */
+page.x.ptr = x;       page.x.len = IN;
+page.w.ptr = w;       page.w.row = OUT; page.w.col = IN + 1;
+page.z.ptr = z;       page.z.len = OUT;
+page.y.ptr = y;       page.y.len = OUT;
+page.dy_dz.ptr = dy_dz; page.dy_dz.len = OUT;
+page.af_type = RELU;
 
-/* Neuron usage. */
 g_neuron_t neuron;
 g_neuron_vtable(&neuron);
 
 if (neuron.Create(&neuron, &page, 0)) {
     neuron.Step_Forward_Z(&neuron);
     neuron.Step_Forward_Y(&neuron);
-    /* use page.y.ptr[0] here */
+    /* result is in page.y.ptr[0] */
     neuron.Destroy(&neuron);
 }
 ```
 
 ## Common mistakes / tips
 - Call `g_neuron_vtable()` before `Create()`.
-- The page buffers are owned by you (the caller), not by the neuron.
-- `Destroy()` resets the object; it does **not** `free()` your buffers.
-- If you are building a normal network, prefer using `g_layer` / `g_mlp` instead of calling neurons manually.
+- The caller owns all page buffers.
+- `Destroy()` resets state; it does not free your memory.
+- For normal network code, prefer `g_layer` / `g_mlp`.

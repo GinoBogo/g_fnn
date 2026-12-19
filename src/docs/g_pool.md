@@ -1,41 +1,42 @@
-# `g_pool` — max pooling layer
+# `g_pool` — 2D max-pooling layer
 
 ## What it is
-`g_pool` is a 2D max-pooling layer.
+`g_pool_t` is a 2D max-pooling layer.
 
 It looks at small windows in the input feature map and keeps the largest value in each window.
 This makes the data smaller (downsampling).
 
+The layer does not own buffers. You provide them.
+
 ## What it is for
 Use `g_pool` after convolution layers to:
-- reduce width/height
-- keep strong signals
-- reduce computation in later layers
+- reduce width and height
+- keep strong values
+- reduce work in later layers
 
-This layer has **no trainable weights**.
+This layer has no trainable weights.
 
 ## How it works (simple flow)
-1. **Bind** the pool object (`g_pool_vtable`).
-2. Fill in settings (input size, kernel size, stride).
-3. Point buffers to memory you own (`x`, `y`, `de_dy`, optional `de_dx`, `argmax`).
-4. **Create** the layer (`Create`) to validate settings.
+1. **Bind** the layer: `g_pool_vtable(&pool)`.
+2. Set shape/settings (`in_c/h/w`, `kh/kw`, `sh/sw`).
+3. Set caller-owned buffers (`x`, `y`, `de_dy`, optional `de_dx`, `argmax`).
+4. **Create** the layer: `pool.Create(&pool)`.
 5. For each sample, run in order:
    - `Step_Forward`
    - `Step_Errors`
    - `Step_Adjust` (no-op)
-   - `Step_Backward` (no-op, but keeps step state consistent)
-6. **Destroy** when done.
+   - `Step_Backward` (no-op; clears step state)
+6. **Destroy** when done: `pool.Destroy(&pool)`.
 
 ## Main parts
 - **Shape/settings**: `in_c/h/w`, `kh/kw`, `sh/sw`.
-- **Buffers**: `x` (input), `y` (output), `de_dy`, optional `de_dx`.
-- `argmax`: stores which input position was the max for each output.
-- `Create(...)`: validates sizes and buffers.
-- `Destroy(...)`: resets the layer state.
-- `Step_Forward(...)`: picks max values.
-- `Step_Errors(...)`: sends gradients back to the winning input positions.
-- `Step_Adjust(...)`: no-op (pooling has no weights).
-- `Step_Backward(...)`: no-op; keeps step state consistent.
+- **Buffers**: `x`, `y`, `de_dy`, optional `de_dx`.
+- `argmax`: stores the winning input index for each output.
+- `Create(...)`: validates settings and computes output size.
+- `Destroy(...)`: resets state.
+- `Step_Forward(...)`: runs max pooling.
+- `Step_Errors(...)`: sends gradients back to winning input positions.
+- `Step_Adjust(...)` / `Step_Backward(...)`: no learnable parameters.
 
 ## Small example (simplified)
 ```c
@@ -44,7 +45,7 @@ This layer has **no trainable weights**.
 g_pool_t pool;
 g_pool_vtable(&pool);
 
-/* fill pool fields and buffers here */
+/* set sizes and buffers (including argmax) before Create() */
 
 if (pool.Create(&pool)) {
     pool.Step_Forward(&pool);
@@ -58,6 +59,7 @@ if (pool.Create(&pool)) {
 ## Common mistakes / tips
 - Call `g_pool_vtable()` before `Create()`.
 - `argmax` buffer is required.
-- `de_dx` is optional (can be `NULL`) if you do not need input gradients.
+- `de_dx` is optional (`NULL`) when you do not need input gradients.
 - Pooling does not learn parameters, so there are no weights to initialize.
+- Run steps in order. Out-of-order calls are no-ops.
 - Buffers are caller-owned and must stay valid after `Create()`.
