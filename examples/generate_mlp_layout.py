@@ -1,14 +1,60 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.9"
+# dependencies = [
+#     "textual>=8.2,<9",
+# ]
+# ///
 
 # @file generate_mlp_layout.py
 #
 # @date April, 2025
 # @author Gino Francesco Bogo
 
+from __future__ import annotations
+
 import argparse
 import datetime
+import math
 import os
+import shutil
 import subprocess
+import sys
+from typing import ClassVar
+
+# The interactive terminal UI is optional: it needs Textual (and Rich, which
+# comes with it). Install with `pip install -r requirements.txt`. Without it the
+# script still works through the command-line options and the text wizard.
+try:
+    from rich.syntax import Syntax
+    from rich.text import Text
+    from textual.app import App, ComposeResult
+    from textual.binding import Binding
+    from textual.containers import (
+        Horizontal,
+        ScrollableContainer,
+        Vertical,
+        VerticalScroll,
+    )
+    from textual.css.query import NoMatches
+    from textual.screen import ModalScreen
+    from textual.validation import Function
+    from textual.widgets import (
+        Button,
+        DirectoryTree,
+        Footer,
+        Header,
+        Input,
+        Label,
+        Select,
+        Static,
+        TabbedContent,
+        TabPane,
+    )
+
+    TEXTUAL_AVAILABLE = True
+except ImportError:
+    TEXTUAL_AVAILABLE = False
 
 HEADER_H = """
 // -----------------------------------------------------------------------------
@@ -146,6 +192,42 @@ AF_ARGS_INIT = {
 }
 
 
+NEXT_STEPS_C = [
+    "  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);",
+    "  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);",
+    "  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */",
+    "  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.",
+]
+
+# Limits used by the interactive UI only (the command line is not restricted).
+MAX_HIDDEN_LAYERS = 16
+MAX_NEURONS = 10000
+
+
+def suggest_hidden_sizes(n_inputs, n_outputs, n_hidden):
+    """Beginner-friendly hidden layer sizes for the given input/output sizes."""
+    hidden = []
+    for i in range(n_hidden):
+        if i == 0:
+            h = (
+                max(4, min(32, n_inputs * 2))
+                if n_hidden == 1
+                else max(8, min(64, n_inputs * 2))
+            )
+        else:
+            prev = hidden[-1]
+            h = max(4, min(32, (prev + n_outputs) // 2))
+        hidden.append(h)
+    return hidden
+
+
+def default_output_activation(task, n_outputs):
+    """Suggested output activation for a task and number of outputs."""
+    if task == "classification":
+        return CLASS_OUTPUT_DEFAULT if n_outputs > 1 else "SIGMOID"
+    return REG_OUTPUT_DEFAULT
+
+
 def _ask_int(prompt, min_value=1, default=None):
     while True:
         suffix = f" [{default}]" if default is not None else ""
@@ -208,7 +290,9 @@ def _ask_activation(prompt, default):
 def prompt_easy():
     print("\nEasy setup (recommended for beginners)")
     print("Answer a few questions and I will propose a suitable MLP layout.\n")
-    task = _ask_choice("What is your task?", ["classification", "regression"], "classification")
+    task = _ask_choice(
+        "What is your task?", ["classification", "regression"], "classification"
+    )
     n_inputs = _ask_int("How many input values (features) per sample?", min_value=1)
     n_outputs = _ask_int(
         "How many outputs? (classes for classification, values for regression)",
@@ -216,28 +300,26 @@ def prompt_easy():
     )
     n_hidden = _ask_int("How many hidden layers?", min_value=0, default=1)
 
-    hidden = []
-    for i in range(n_hidden):
-        if i == 0:
-            h = max(4, min(32, n_inputs * 2)) if n_hidden == 1 else max(8, min(64, n_inputs * 2))
-        else:
-            prev = hidden[-1]
-            h = max(4, min(32, (prev + n_outputs) // 2))
-        hidden.append(h)
+    hidden = suggest_hidden_sizes(n_inputs, n_outputs, n_hidden)
 
     layers = [n_inputs] + hidden + [n_outputs]
 
-    print("\nChoose activation functions (press Enter to accept the suggested default):")
+    print(
+        "\nChoose activation functions (press Enter to accept the suggested default):"
+    )
     print(f"  available: {', '.join(ACTIVATION_FUNCTIONS)}")
     activations = []
     for i in range(n_hidden):
-        activations.append(_ask_activation(f"Activation for hidden layer {i + 1}", HIDDEN_DEFAULT))
+        activations.append(
+            _ask_activation(f"Activation for hidden layer {i + 1}", HIDDEN_DEFAULT)
+        )
 
-    if task == "classification":
-        output_default = CLASS_OUTPUT_DEFAULT if n_outputs > 1 else "SIGMOID"
-    else:
-        output_default = REG_OUTPUT_DEFAULT
-    activations.append(_ask_activation(f"Activation for output layer ({n_outputs} outputs)", output_default))
+    output_default = default_output_activation(task, n_outputs)
+    activations.append(
+        _ask_activation(
+            f"Activation for output layer ({n_outputs} outputs)", output_default
+        )
+    )
 
     learning_rates = [0.01 for _ in activations]
     momentums = [0.0 for _ in activations]
@@ -264,7 +346,9 @@ def prompt_easy():
 
 
 def prompt_layers():
-    n_layers = _ask_int("How many layers total (including input and output)?", min_value=2)
+    n_layers = _ask_int(
+        "How many layers total (including input and output)?", min_value=2
+    )
     layers = []
     for i in range(n_layers):
         if i == 0:
@@ -287,11 +371,15 @@ def prompt_activations(n_hidden_output, task="classification"):
             default_idx = ACTIVATION_FUNCTIONS.index(HIDDEN_DEFAULT)
             label = f"hidden layer {i + 1}"
         else:
-            default_name = CLASS_OUTPUT_DEFAULT if task == "classification" else REG_OUTPUT_DEFAULT
+            default_name = (
+                CLASS_OUTPUT_DEFAULT if task == "classification" else REG_OUTPUT_DEFAULT
+            )
             default_idx = ACTIVATION_FUNCTIONS.index(default_name)
             label = f"output layer {i + 1}"
         while True:
-            inp = input(f"Select activation for {label} [{default_idx}={ACTIVATION_FUNCTIONS[default_idx]}]: ").strip()
+            inp = input(
+                f"Select activation for {label} [{default_idx}={ACTIVATION_FUNCTIONS[default_idx]}]: "
+            ).strip()
             if not inp:
                 idx = default_idx
             else:
@@ -310,7 +398,9 @@ def prompt_activations(n_hidden_output, task="classification"):
 def prompt_learning_rates(n_hidden_output):
     learning_rates = []
     for i in range(n_hidden_output):
-        learning_rates.append(_ask_float(f"Learning rate for layer {i + 1}", default=0.01, min_value=0.0))
+        learning_rates.append(
+            _ask_float(f"Learning rate for layer {i + 1}", default=0.01, min_value=0.0)
+        )
     return learning_rates
 
 
@@ -318,7 +408,14 @@ def prompt_momentums(n_hidden_output):
     momentums = []
     print("Momentum helps smooth learning (0 = off, common 0.8-0.9).")
     for i in range(n_hidden_output):
-        momentums.append(_ask_float(f"Momentum for layer {i + 1}", default=0.0, min_value=0.0, max_exclusive=1.0))
+        momentums.append(
+            _ask_float(
+                f"Momentum for layer {i + 1}",
+                default=0.0,
+                min_value=0.0,
+                max_exclusive=1.0,
+            )
+        )
     return momentums
 
 
@@ -489,21 +586,861 @@ def validate_setup(layers, activations, learning_rates, momentums, loss_type):
     return warnings
 
 
+def render_files(
+    layers,
+    activations,
+    learning_rates,
+    momentums,
+    loss_type,
+    lr_decay=1.0,
+    lr_multiplier=1.0,
+    date=None,
+):
+    """Return (header_text, source_text) for mlp_layout.h and mlp_layout.c."""
+    n_pages = len(layers) - 1
+    if date is None:
+        date = datetime.datetime.now().strftime("%B, %Y")
+    header = HEADER_H.format(
+        date=date,
+        n_pages=n_pages,
+        n_resources=n_pages,
+        out_size=layers[-1],
+        loss_type=loss_type,
+        lr_decay=lr_decay,
+        lr_multiplier=lr_multiplier,
+    )
+    source = HEADER_C.format(
+        date=date,
+        data_arrays=generate_data_arrays(
+            layers, activations, learning_rates, momentums
+        ),
+        n_pages=n_pages,
+        body=generate_linking_body(layers),
+        neuron_init=generate_neuron_init(layers),
+    )
+    return header, source
+
+
+def clang_format(path):
+    """Format a file in place with clang-format. Returns False if unavailable."""
+    try:
+        subprocess.run(
+            ["clang-format", "--version"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(["clang-format", "-i", path], check=True)
+        return True
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+
+
+def write_outputs(output_dir, header, source):
+    """Write mlp_layout.h/.c into output_dir. Returns the status lines to show."""
+    messages = []
+    for filename, text, kind in (
+        ("mlp_layout.h", header, "Header"),
+        ("mlp_layout.c", source, "Source"),
+    ):
+        path = os.path.join(output_dir, filename)
+        with open(path, "w") as f:
+            f.write(text)
+        messages.append(f"{kind} file '{filename}' generated successfully.")
+        if clang_format(path):
+            messages.append(f"  Formatted '{filename}' with clang-format.")
+        else:
+            messages.append(
+                f"  clang-format not available; skipping formatting of '{filename}'."
+            )
+    return messages
+
+
+# -----------------------------------------------------------------------------
+# Interactive terminal UI (Textual)
+# -----------------------------------------------------------------------------
+
+
+def _to_int(text):
+    try:
+        return int(str(text).strip())
+    except ValueError:
+        return None
+
+
+def _to_float(text):
+    try:
+        value = float(str(text).strip())
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _valid_neurons(text):
+    n = _to_int(text)
+    return n is not None and 1 <= n <= MAX_NEURONS
+
+
+def _valid_hidden_count(text):
+    n = _to_int(text)
+    return n is not None and 0 <= n <= MAX_HIDDEN_LAYERS
+
+
+def _valid_rate(text):
+    v = _to_float(text)
+    return v is not None and v >= 0
+
+
+def _valid_momentum(text):
+    v = _to_float(text)
+    return v is not None and 0 <= v < 1
+
+
+def _valid_positive(text):
+    v = _to_float(text)
+    return v is not None and v > 0
+
+
+def estimate_float_bytes(layers):
+    """Rough size of the float arrays the generated code declares."""
+    total = layers[0] + layers[-1]  # input vector + OUT_YT
+    for i in range(1, len(layers)):
+        n, prev = layers[i], layers[i - 1]
+        total += 2 * n * (prev + 1)  # weights + momentum buffer
+        total += 4 * n  # Z, Y, dY/dZ, dE/dY
+    return total * 4
+
+
+NET_ROWS = 9  # dot rows in the network drawing
+NET_COL = 13  # character width of one layer column
+
+
+def render_network(layers, activations):
+    """Draw the network as columns of dots (large layers are abbreviated)."""
+    last = len(layers) - 1
+
+    def color(j):
+        return "green" if j == 0 else ("magenta" if j == last else "cyan")
+
+    columns = []
+    for n in layers:
+        if n <= NET_ROWS:
+            cells = ["●"] * n
+        else:
+            half = (NET_ROWS - 1) // 2
+            cells = ["●"] * half + ["⋮"] + ["●"] * half
+        pad = NET_ROWS - len(cells)
+        columns.append([" "] * (pad // 2) + cells + [" "] * (pad - pad // 2))
+
+    mid = NET_COL // 2
+    text = Text()
+    for r in range(NET_ROWS):
+        for j, column in enumerate(columns):
+            cell = column[r]
+            link_left = j > 0 and cell == "●" and columns[j - 1][r] == "●"
+            link_right = j < last and cell == "●" and columns[j + 1][r] == "●"
+            text.append(("─" if link_left else " ") * mid, style="dim")
+            text.append(cell, style=f"bold {color(j)}")
+            text.append(("─" if link_right else " ") * (NET_COL - mid - 1), style="dim")
+        text.append("\n")
+
+    text.append("\n")
+    for j, n in enumerate(layers):
+        text.append(str(n).center(NET_COL), style=f"bold {color(j)}")
+    text.append("\n")
+    for j in range(len(layers)):
+        name = "input" if j == 0 else ("output" if j == last else f"hidden {j}")
+        text.append(name.center(NET_COL), style="dim")
+    text.append("\n")
+    for j in range(len(layers)):
+        text.append(("" if j == 0 else activations[j - 1]).center(NET_COL))
+    return text
+
+
+if TEXTUAL_AVAILABLE:
+
+    class BrowseDirScreen(ModalScreen):
+        """Pick an output directory."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
+
+        DEFAULT_CSS = """
+        BrowseDirScreen { align: center middle; }
+        #browse-dialog {
+            width: 96; max-width: 95%; height: 80%;
+            padding: 1 2; border: round $primary; background: $surface;
+        }
+        #browse-title { text-style: bold; margin-bottom: 1; }
+        #browse-path { color: $text-muted; margin-bottom: 1; }
+        #dir-tree { height: 1fr; border: solid $primary-muted; }
+        #browse-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #browse-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, start_dir: str):
+            super().__init__()
+            start = os.path.abspath(os.path.expanduser(start_dir or "."))
+            self.selected_dir = start if os.path.isdir(start) else os.getcwd()
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="browse-dialog"):
+                yield Label("Choose output directory", id="browse-title")
+                yield Static(self.selected_dir, id="browse-path")
+                yield DirectoryTree("/", id="dir-tree")
+                with Horizontal(id="browse-buttons"):
+                    yield Button("Select", id="select", variant="primary")
+                    yield Button("Cancel", id="cancel")
+
+        def on_directory_tree_directory_selected(self, event: DirectoryTree.DirectorySelected) -> None:
+            self.selected_dir = str(event.path)
+            self.query_one("#browse-path", Static).update(self.selected_dir)
+
+        def on_button_pressed(self, event: Button.Pressed) -> None:
+            event.stop()
+            if event.button.id == "select":
+                self.dismiss(self.selected_dir)
+            else:
+                self.dismiss(None)
+
+        def action_cancel(self) -> None:
+            self.dismiss(None)
+
+    class ResultScreen(ModalScreen):
+        """Confirmation shown after the files have been written."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "close", "Close")]
+
+        DEFAULT_CSS = """
+        ResultScreen { align: center middle; }
+        #dialog {
+            width: 96; max-width: 95%; height: auto;
+            padding: 1 2; border: round $success; background: $surface;
+        }
+        #dialog-title { text-style: bold; color: $success; margin-bottom: 1; }
+        #dialog-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #dialog-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, report_lines):
+            super().__init__()
+            self.report_lines = report_lines
+
+        def compose(self) -> ComposeResult:
+            with Vertical(id="dialog"):
+                yield Label("Files generated", id="dialog-title")
+                yield Static(Text("\n".join(self.report_lines)))
+                with Horizontal(id="dialog-buttons"):
+                    yield Button("Keep editing", id="keep", variant="primary")
+                    yield Button("Quit", id="quit")
+
+        def on_button_pressed(self, event):
+            event.stop()
+            self.dismiss(event.button.id == "quit")
+
+        def action_close(self):
+            self.dismiss(False)
+
+    class MlpLayoutApp(App):
+        """Edit an MLP layout, preview the generated C code and write it."""
+
+        TITLE = "MLP layout generator"
+        SUB_TITLE = "writes mlp_layout.h and mlp_layout.c"
+
+        BINDINGS: ClassVar[list[Binding]] = [
+            Binding("ctrl+g", "generate", "Generate files", priority=True),
+            Binding("ctrl+r", "suggest", "Suggest sizes", priority=True),
+            Binding("ctrl+q", "quit", "Quit"),
+        ]
+
+        CSS = """
+        #top { height: auto; padding: 1 1 0 1; }
+        .field { height: auto; width: 1fr; margin-right: 2; }
+        .field.narrow { width: 16; }
+        .field Label { color: $text-muted; }
+
+        #main { height: 1fr; padding: 0 1; }
+        #left { width: 68; border: round $primary; padding: 0 1; }
+        #rows-head { height: 1; color: $text-muted; }
+        #rows-head Label { height: 1; }
+        #rows { height: 1fr; }
+        .row { height: 3; }
+        .row Label { height: 3; content-align: left middle; }
+        .c-name { width: 9; }
+        .c-n { width: 10; }
+        .c-act { width: 19; }
+        .c-lr { width: 12; }
+        .c-mom { width: 11; }
+        .dash { color: $text-muted; }
+        #status { height: auto; max-height: 12; padding-top: 1; border-top: solid $primary-muted; }
+
+        #tabs { width: 1fr; margin-left: 1; }
+        TabPane ScrollableContainer { height: 1fr; }
+        .preview { width: auto; padding: 0 1; }
+
+        #bottom { height: auto; padding: 0 1; }
+        #bottom Label { width: auto; padding: 1 1 0 0; color: $text-muted; }
+        #outdir { width: 1fr; }
+        #browse { margin-left: 1; }
+        """
+
+        def __init__(
+            self,
+            task="classification",
+            loss=None,
+            lr_decay=1.0,
+            lr_multiplier=1.0,
+            output_dir=".",
+        ):
+            super().__init__()
+            self.task_name = task
+            self.loss_choice = loss or "auto"
+            self.lr_decay_text = str(lr_decay)
+            self.lr_mult_text = str(lr_multiplier)
+            self.outdir_text = output_dir
+            self.layer_rows = [
+                self._new_row(4, None),
+                self._new_row(8, HIDDEN_DEFAULT),
+                self._new_row(3, default_output_activation(task, 3)),
+            ]
+            self.last_messages = []
+            self.last_outdir = output_dir
+            self.has_clang_format = shutil.which("clang-format") is not None
+            self._preview_timer = None
+
+        @staticmethod
+        def _new_row(neurons, activation):
+            return {
+                "neurons": str(neurons),
+                "act": activation,
+                "lr": "0.01",
+                "mom": "0.0",
+            }
+
+        # ---- layout -----------------------------------------------------------
+
+        def compose(self) -> ComposeResult:
+            yield Header()
+            with Horizontal(id="top"):
+                with Vertical(classes="field"):
+                    yield Label("Task")
+                    yield Select(
+                        [
+                            ("Classification", "classification"),
+                            ("Regression", "regression"),
+                        ],
+                        value=self.task_name,
+                        allow_blank=False,
+                        id="task",
+                    )
+                with Vertical(classes="field narrow"):
+                    yield Label("Hidden layers")
+                    yield Input(
+                        str(len(self.layer_rows) - 2),
+                        id="hidden-count",
+                        type="integer",
+                        validators=[
+                            Function(_valid_hidden_count, f"0 to {MAX_HIDDEN_LAYERS}")
+                        ],
+                    )
+                with Vertical(classes="field"):
+                    yield Label("Loss")
+                    yield Select(
+                        [
+                            ("Choose for me", "auto"),
+                            ("Mean squared error", "LOSS_MSE"),
+                            ("Cross-entropy", "LOSS_CROSS_ENTROPY"),
+                        ],
+                        value=self.loss_choice,
+                        allow_blank=False,
+                        id="loss",
+                    )
+                with Vertical(classes="field narrow"):
+                    yield Label("LR decay")
+                    yield Input(
+                        self.lr_decay_text,
+                        id="lr-decay",
+                        type="number",
+                        validators=[Function(_valid_positive, "> 0")],
+                    )
+                with Vertical(classes="field narrow"):
+                    yield Label("LR multiplier")
+                    yield Input(
+                        self.lr_mult_text,
+                        id="lr-mult",
+                        type="number",
+                        validators=[Function(_valid_positive, "> 0")],
+                    )
+
+            with Horizontal(id="main"):
+                with Vertical(id="left"):
+                    with Horizontal(id="rows-head"):
+                        yield Label("Layer", classes="c-name")
+                        yield Label("Neurons", classes="c-n")
+                        yield Label("Activation", classes="c-act")
+                        yield Label("Learn rate", classes="c-lr")
+                        yield Label("Momentum", classes="c-mom")
+                    yield VerticalScroll(id="rows")
+                    yield Static(id="status")
+                with TabbedContent(id="tabs", initial="tab-net"):
+                    with TabPane("Network", id="tab-net"), ScrollableContainer():
+                        yield Static(id="network", classes="preview")
+                    with TabPane("mlp_layout.h", id="tab-h"), ScrollableContainer():
+                        yield Static(id="hview", classes="preview")
+                    with TabPane("mlp_layout.c", id="tab-c"), ScrollableContainer():
+                        yield Static(id="cview", classes="preview")
+
+            with Horizontal(id="bottom"):
+                yield Label("Output directory")
+                yield Input(self.outdir_text, id="outdir")
+                yield Button("Browse", id="browse")
+            yield Footer()
+
+        def _make_row(self, i):
+            row = self.layer_rows[i]
+            last = len(self.layer_rows) - 1
+            name = "Input" if i == 0 else ("Output" if i == last else f"Hidden {i}")
+            cells = [
+                Label(name, classes="c-name"),
+                Input(
+                    row["neurons"],
+                    id=f"neu-{i}",
+                    type="integer",
+                    classes="c-n",
+                    validators=[Function(_valid_neurons, f"1 to {MAX_NEURONS}")],
+                ),
+            ]
+            if i == 0:
+                cells += [
+                    Label("none", classes="c-act dash"),
+                    Label("", classes="c-lr"),
+                    Label("", classes="c-mom"),
+                ]
+            else:
+                cells += [
+                    Select(
+                        [(a, a) for a in ACTIVATION_FUNCTIONS],
+                        value=row["act"],
+                        allow_blank=False,
+                        id=f"act-{i}",
+                        classes="c-act",
+                    ),
+                    Input(
+                        row["lr"],
+                        id=f"lr-{i}",
+                        type="number",
+                        classes="c-lr",
+                        validators=[Function(_valid_rate, ">= 0")],
+                    ),
+                    Input(
+                        row["mom"],
+                        id=f"mom-{i}",
+                        type="number",
+                        classes="c-mom",
+                        validators=[Function(_valid_momentum, "0 to < 1")],
+                    ),
+                ]
+            return Horizontal(*cells, classes="row", id=f"row-{i}")
+
+        def sync_rows(self):
+            """Copy the current widget values into the model.
+
+            Called right before the rows are rebuilt or the files are written, so
+            an edit can never be lost to message ordering.
+            """
+            for i, row in enumerate(self.layer_rows):
+                try:
+                    row["neurons"] = self.query_one(f"#neu-{i}", Input).value
+                    if i > 0:
+                        row["lr"] = self.query_one(f"#lr-{i}", Input).value
+                        row["mom"] = self.query_one(f"#mom-{i}", Input).value
+                        activation = self.query_one(f"#act-{i}", Select).value
+                        if isinstance(activation, str):
+                            row["act"] = activation
+                except NoMatches:
+                    pass
+
+        async def rebuild_rows(self):
+            box = self.query_one("#rows", VerticalScroll)
+            await box.remove_children()
+            await box.mount_all(
+                [self._make_row(i) for i in range(len(self.layer_rows))]
+            )
+            self.schedule_preview()
+
+        async def on_mount(self):
+            self.query_one("#left").border_title = "Layers"
+            try:
+                self.theme_changed_signal.subscribe(
+                    self, lambda _theme: self.schedule_preview()
+                )
+            except AttributeError:
+                pass
+            await self.rebuild_rows()
+
+        # ---- events -----------------------------------------------------------
+
+        async def on_input_changed(self, event):
+            wid = event.input.id or ""
+            if wid == "hidden-count":
+                await self.apply_hidden_count(event.value)
+                return
+            kind, _, index = wid.partition("-")
+            fields = {"neu": "neurons", "lr": "lr", "mom": "mom"}
+            if kind in fields and index.isdigit() and int(index) < len(self.layer_rows):
+                self.layer_rows[int(index)][fields[kind]] = event.value
+            self.schedule_preview()
+
+        def on_select_changed(self, event):
+            wid = event.select.id or ""
+            if wid == "task":
+                self.task_name = event.value
+            elif wid == "loss":
+                self.loss_choice = event.value
+            elif (
+                wid.startswith("act-")
+                and wid[4:].isdigit()
+                and int(wid[4:]) < len(self.layer_rows)
+            ):
+                self.layer_rows[int(wid[4:])]["act"] = event.value
+            self.schedule_preview()
+
+        async def on_button_pressed(self, event):
+            if event.button.id == "suggest":
+                await self.action_suggest()
+            elif event.button.id == "generate":
+                self.action_generate()
+            elif event.button.id == "browse":
+                self.action_browse()
+
+        async def apply_hidden_count(self, text):
+            self.sync_rows()
+            count = _to_int(text)
+            current = len(self.layer_rows) - 2
+            if count is None or not 0 <= count <= MAX_HIDDEN_LAYERS or count == current:
+                self.schedule_preview()
+                return
+            n_in = _to_int(self.layer_rows[0]["neurons"]) or 4
+            n_out = _to_int(self.layer_rows[-1]["neurons"]) or 3
+            suggested = suggest_hidden_sizes(n_in, n_out, count)
+            hidden = self.layer_rows[1:-1][:count]
+            for k in range(len(hidden), count):
+                hidden.append(self._new_row(suggested[k], HIDDEN_DEFAULT))
+            self.layer_rows = [self.layer_rows[0]] + hidden + [self.layer_rows[-1]]
+            await self.rebuild_rows()
+
+        # ---- actions ----------------------------------------------------------
+
+        async def action_suggest(self):
+            self.sync_rows()
+            n_in = _to_int(self.layer_rows[0]["neurons"])
+            n_out = _to_int(self.layer_rows[-1]["neurons"])
+            if n_in is None or n_out is None or n_in < 1 or n_out < 1:
+                self.notify(
+                    "Enter valid input and output sizes first.", severity="warning"
+                )
+                return
+            sizes = suggest_hidden_sizes(n_in, n_out, len(self.layer_rows) - 2)
+            for row, size in zip(self.layer_rows[1:-1], sizes):
+                row["neurons"] = str(size)
+                row["act"] = HIDDEN_DEFAULT
+            self.layer_rows[-1]["act"] = default_output_activation(
+                self.task_name, n_out
+            )
+            await self.rebuild_rows()
+            self.notify("Hidden sizes and activations reset to the suggested defaults.")
+
+        def action_browse(self):
+            start = self.query_one("#outdir", Input).value.strip() or "."
+            self.push_screen(BrowseDirScreen(start), self._set_outdir)
+
+        def _set_outdir(self, path: str | None) -> None:
+            if path:
+                self.query_one("#outdir", Input).value = path
+
+        def action_generate(self):
+            self.sync_rows()
+            params, errors = self.collect()
+            if errors:
+                self.notify("Fix the highlighted fields first.", severity="error")
+                return
+            outdir = self.query_one("#outdir", Input).value.strip() or "."
+            try:
+                os.makedirs(outdir, exist_ok=True)
+                header, source = render_files(
+                    params["layers"],
+                    params["activations"],
+                    params["learning_rates"],
+                    params["momentums"],
+                    params["loss"],
+                    params["lr_decay"],
+                    params["lr_multiplier"],
+                )
+                messages = write_outputs(outdir, header, source)
+            except OSError as exc:
+                self.notify(f"Could not write the files: {exc}", severity="error")
+                return
+            self.last_messages = messages
+            self.last_outdir = os.path.abspath(outdir)
+            report = (
+                [f"Written to {self.last_outdir}", ""]
+                + messages
+                + ["", "Next steps (C):"]
+                + NEXT_STEPS_C
+            )
+            self.push_screen(ResultScreen(report), self._after_result)
+
+        def _after_result(self, quit_requested):
+            if quit_requested:
+                self.exit()
+
+        # ---- validation and preview -------------------------------------------
+
+        def collect(self):
+            """Read the form. Returns (params, errors); params is None on errors."""
+            errors = []
+            last = len(self.layer_rows) - 1
+            layers, activations, learning_rates, momentums = [], [], [], []
+            for i, row in enumerate(self.layer_rows):
+                name = "Input" if i == 0 else ("Output" if i == last else f"Hidden {i}")
+                n = _to_int(row["neurons"])
+                if n is None or not 1 <= n <= MAX_NEURONS:
+                    errors.append(
+                        f"{name}: neurons must be a whole number from 1 to {MAX_NEURONS}."
+                    )
+                    n = 1
+                layers.append(n)
+                if i == 0:
+                    continue
+                activations.append(row["act"])
+                lr = _to_float(row["lr"])
+                if lr is None or lr < 0:
+                    errors.append(f"{name}: learning rate must be a number >= 0.")
+                    lr = 0.0
+                learning_rates.append(lr)
+                mom = _to_float(row["mom"])
+                if mom is None or not 0 <= mom < 1:
+                    errors.append(f"{name}: momentum must be at least 0 and below 1.")
+                    mom = 0.0
+                momentums.append(mom)
+
+            if not _valid_hidden_count(self.query_one("#hidden-count", Input).value):
+                errors.append(
+                    f"Hidden layers must be a whole number from 0 to {MAX_HIDDEN_LAYERS}."
+                )
+            lr_decay = _to_float(self.query_one("#lr-decay", Input).value)
+            if lr_decay is None or lr_decay <= 0:
+                errors.append("LR decay must be a number greater than 0.")
+            lr_multiplier = _to_float(self.query_one("#lr-mult", Input).value)
+            if lr_multiplier is None or lr_multiplier <= 0:
+                errors.append("LR multiplier must be a number greater than 0.")
+            if errors:
+                return None, errors
+
+            loss = recommend_loss(
+                activations,
+                self.task_name,
+                None if self.loss_choice == "auto" else self.loss_choice,
+            )
+            try:
+                warnings = validate_setup(
+                    layers, activations, learning_rates, momentums, loss
+                )
+            except ValueError as exc:
+                return None, [str(exc)]
+            return {
+                "layers": layers,
+                "activations": activations,
+                "learning_rates": learning_rates,
+                "momentums": momentums,
+                "loss": loss,
+                "lr_decay": lr_decay,
+                "lr_multiplier": lr_multiplier,
+                "warnings": warnings,
+            }, []
+
+        def schedule_preview(self):
+            if self._preview_timer is not None:
+                self._preview_timer.stop()
+            self._preview_timer = self.set_timer(0.15, self.update_preview)
+
+        def update_preview(self):
+            params, errors = self.collect()
+            network = self.query_one("#network", Static)
+            hview = self.query_one("#hview", Static)
+            cview = self.query_one("#cview", Static)
+            status = Text()
+
+            if errors:
+                for message in errors[:6]:
+                    status.append("✖ ", style="bold red")
+                    status.append(message + "\n")
+                if len(errors) > 6:
+                    status.append(f"{len(errors) - 6} more problems\n", style="dim")
+                hint = Text(
+                    "Fix the highlighted fields to see the preview.", style="dim italic"
+                )
+                network.update(hint)
+                hview.update(hint)
+                cview.update(hint)
+            else:
+                layers = params["layers"]
+                weights = sum(
+                    layers[i] * (layers[i - 1] + 1) for i in range(1, len(layers))
+                )
+                kib = estimate_float_bytes(layers) / 1024
+                origin = (
+                    "chosen by you" if self.loss_choice != "auto" else "recommended"
+                )
+                status.append("✔ ", style="bold green")
+                status.append("Ready: Ctrl+G generate, Ctrl+Q quit\n")
+                status.append(f"Loss: {params['loss']} ({origin})\n")
+                status.append(f"{' → '.join(str(n) for n in layers)}\n")
+                status.append(
+                    f"{weights:,} weights, about {kib:,.1f} KiB of float data\n"
+                )
+                for warning in params["warnings"]:
+                    status.append("⚠ ", style="bold yellow")
+                    status.append(warning + "\n")
+
+                network.update(render_network(layers, params["activations"]))
+                header, source = render_files(
+                    layers,
+                    params["activations"],
+                    params["learning_rates"],
+                    params["momentums"],
+                    params["loss"],
+                    params["lr_decay"],
+                    params["lr_multiplier"],
+                )
+                dark = getattr(getattr(self, "current_theme", None), "dark", True)
+                theme = "monokai" if dark else "default"
+                background = self.get_css_variables().get("background", "#121212")
+                hview.update(
+                    Syntax(
+                        header,
+                        "c",
+                        theme=theme,
+                        line_numbers=True,
+                        background_color=background,
+                    )
+                )
+                cview.update(
+                    Syntax(
+                        source,
+                        "c",
+                        theme=theme,
+                        line_numbers=True,
+                        background_color=background,
+                    )
+                )
+
+            if self.has_clang_format:
+                status.append(
+                    "clang-format found: files are formatted when written.", style="dim"
+                )
+            else:
+                status.append(
+                    "clang-format not found: files are written unformatted.",
+                    style="dim",
+                )
+            self.query_one("#status", Static).update(status)
+
+
+def run_tui(args):
+    app = MlpLayoutApp(
+        task=args.task,
+        loss=args.loss,
+        lr_decay=args.lr_decay,
+        lr_multiplier=args.lr_multiplier,
+        output_dir=args.output_dir,
+    )
+    app.run()
+    if app.last_messages:
+        print("MLP Layout Generator (.h/.c)")
+        print(f"Output directory: {app.last_outdir}")
+        for message in app.last_messages:
+            print(message)
+        print("\nNext steps (C):")
+        for line in NEXT_STEPS_C:
+            print(line)
+
+
+def tui_available():
+    """True when the interactive UI can run; otherwise explain and fall back."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    if not TEXTUAL_AVAILABLE:
+        print(
+            "Tip: 'pip install -r requirements.txt' enables the interactive UI. Using the text wizard.\n"
+        )
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate mlp_layout.h/.c (beginner-friendly). Without --layers, runs an interactive easy setup wizard."
+        description=(
+            "Generate mlp_layout.h/.c (beginner-friendly). Without --layers, opens an interactive "
+            "terminal UI (needs Textual) or, with --cli, a text setup wizard."
+        )
     )
-    parser.add_argument("--layers", help="Neuron counts per layer, comma-separated, e.g. 7,20,20,10")
-    parser.add_argument("--activations", help="Activations for hidden+output layers, comma-separated")
-    parser.add_argument("--learning-rates", help="Learning rates for hidden+output layers, comma-separated")
-    parser.add_argument("--momentums", help="Momentums for hidden+output layers, comma-separated (0 to <1)")
-    parser.add_argument("--loss", choices=["LOSS_MSE", "LOSS_CROSS_ENTROPY"], help="Recommended runtime loss (default: inferred)")
-    parser.add_argument("--lr-decay", type=float, default=1.0, help="Recommended runtime lr_decay (default: 1.0)")
-    parser.add_argument("--lr-multiplier", type=float, default=1.0, help="Recommended runtime lr_multiplier (default: 1.0)")
-    parser.add_argument("--task", choices=["classification", "regression"], default="classification", help="Task hint for easy mode/defaults")
-    parser.add_argument("--manual", action="store_true", help="Use manual interactive prompts instead of easy wizard")
-    parser.add_argument("--output-dir", default=".", help="Directory for mlp_layout.h/.c (default: current directory)")
+    parser.add_argument(
+        "--layers", help="Neuron counts per layer, comma-separated, e.g. 7,20,20,10"
+    )
+    parser.add_argument(
+        "--activations", help="Activations for hidden+output layers, comma-separated"
+    )
+    parser.add_argument(
+        "--learning-rates",
+        help="Learning rates for hidden+output layers, comma-separated",
+    )
+    parser.add_argument(
+        "--momentums",
+        help="Momentums for hidden+output layers, comma-separated (0 to <1)",
+    )
+    parser.add_argument(
+        "--loss",
+        choices=["LOSS_MSE", "LOSS_CROSS_ENTROPY"],
+        help="Recommended runtime loss (default: inferred)",
+    )
+    parser.add_argument(
+        "--lr-decay",
+        type=float,
+        default=1.0,
+        help="Recommended runtime lr_decay (default: 1.0)",
+    )
+    parser.add_argument(
+        "--lr-multiplier",
+        type=float,
+        default=1.0,
+        help="Recommended runtime lr_multiplier (default: 1.0)",
+    )
+    parser.add_argument(
+        "--task",
+        choices=["classification", "regression"],
+        default="classification",
+        help="Task hint for easy mode/defaults",
+    )
+    parser.add_argument(
+        "--manual",
+        action="store_true",
+        help="Use manual interactive prompts instead of easy wizard",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Use the text wizard instead of the interactive terminal UI",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=".",
+        help="Directory for mlp_layout.h/.c (default: current directory)",
+    )
     args = parser.parse_args()
+
+    if not args.layers and not args.manual and not args.cli and tui_available():
+        run_tui(args)
+        return
 
     print("MLP Layout Generator (.h/.c)")
 
@@ -519,9 +1456,17 @@ def main():
         if args.activations:
             activations = [a.strip().upper() for a in args.activations.split(",")]
         else:
-            activations = [HIDDEN_DEFAULT] * max(0, n_pages - 1) + [CLASS_OUTPUT_DEFAULT if args.task == "classification" else REG_OUTPUT_DEFAULT]
-        if len(activations) != n_pages or any(a not in ACTIVATION_FUNCTIONS for a in activations):
-            parser.error(f"--activations needs {n_pages} names from: {', '.join(ACTIVATION_FUNCTIONS)}")
+            activations = [HIDDEN_DEFAULT] * max(0, n_pages - 1) + [
+                CLASS_OUTPUT_DEFAULT
+                if args.task == "classification"
+                else REG_OUTPUT_DEFAULT
+            ]
+        if len(activations) != n_pages or any(
+            a not in ACTIVATION_FUNCTIONS for a in activations
+        ):
+            parser.error(
+                f"--activations needs {n_pages} names from: {', '.join(ACTIVATION_FUNCTIONS)}"
+            )
 
         if args.learning_rates:
             try:
@@ -552,64 +1497,27 @@ def main():
             task = args.task
         else:
             layers, activations, learning_rates, momentums, task = prompt_easy()
-        n_pages = len(layers) - 1
 
     loss_type = recommend_loss(activations, task, args.loss)
     warnings = validate_setup(layers, activations, learning_rates, momentums, loss_type)
     for w in warnings:
         print(f"Warning: {w}")
 
-    date = datetime.datetime.now().strftime("%B, %Y")
-
-    with open(os.path.join(args.output_dir, "mlp_layout.h"), "w") as f:
-        f.write(
-            HEADER_H.format(
-                date=date,
-                n_pages=n_pages,
-                n_resources=len(layers) - 1,
-                out_size=layers[-1],
-                loss_type=loss_type,
-                lr_decay=args.lr_decay,
-                lr_multiplier=args.lr_multiplier,
-            )
-        )
-
-    print("Header file 'mlp_layout.h' generated successfully.")
-
-    try:
-        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "mlp_layout.h")], check=True)
-        print("  Formatted 'mlp_layout.h' with clang-format.")
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("  clang-format not available; skipping formatting of 'mlp_layout.h'.")
-
-    data_arrays = generate_data_arrays(layers, activations, learning_rates, momentums)
-    linking_body = generate_linking_body(layers)
-    neuron_init = generate_neuron_init(layers)
-    with open(os.path.join(args.output_dir, "mlp_layout.c"), "w") as f:
-        f.write(
-            HEADER_C.format(
-                date=date,
-                data_arrays=data_arrays,
-                n_pages=n_pages,
-                body=linking_body,
-                neuron_init=neuron_init,
-            )
-        )
-    print("Source file 'mlp_layout.c' generated successfully.")
-
-    try:
-        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "mlp_layout.c")], check=True)
-        print("  Formatted 'mlp_layout.c' with clang-format.")
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("  clang-format not available; skipping formatting of 'mlp_layout.c'.")
+    header, source = render_files(
+        layers,
+        activations,
+        learning_rates,
+        momentums,
+        loss_type,
+        args.lr_decay,
+        args.lr_multiplier,
+    )
+    for message in write_outputs(args.output_dir, header, source):
+        print(message)
 
     print("\nNext steps (C):")
-    print("  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);")
-    print("  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);")
-    print("  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */")
-    print("  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.")
+    for line in NEXT_STEPS_C:
+        print(line)
 
 
 if __name__ == "__main__":

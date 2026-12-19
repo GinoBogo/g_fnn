@@ -1,0 +1,4 @@
+# Needed only for the interactive terminal UI (run generate_mlp_layout.py with no arguments).
+# The command-line options and the --cli text wizard work without it.
+# Rich, which the UI also uses, is installed automatically with Textual.
+textual>=8.2,<9
