@@ -246,6 +246,12 @@ Simple, beginner-friendly docs for each module:
    over your data for as many epochs as needed.
 6. **Clean up** — call `Destroy()` when finished.
 
+## Examples
+
+- [`g_mlp_7segment_led`](../examples/g_mlp_7segment_led/README.md) — 7-segment LED digit recognition
+- [`g_mlp_iris`](../examples/g_mlp_iris/README.md) — Iris flower classification
+- [`g_mlp_cnn_shapes`](../examples/g_mlp_cnn_shapes/README.md) — CNN shape classification
+
 ---
 
 Author: Gino Francesco Bogo
