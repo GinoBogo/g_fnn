@@ -82,11 +82,12 @@ CLASS_OUTPUT_DEFAULT = "SOFTMAX"
 REG_OUTPUT_DEFAULT = "LINEAR"
 
 AF_ARGS_INIT = {
+    # PRELU is intentionally absent: it needs one slope per neuron, so
+    # generate_data_arrays() builds its af_args array dynamically.
     "LINEAR": ("{0.0f}", 1),
     "TANH": ("{0.0f}", 1),
     "RELU": ("{0.0f}", 1),
     "LEAKY_RELU": ("{0.01f}", 1),
-    "PRELU": ("{0.01f}", 1),
     "SWISH": ("{0.01f}", 1),
     "ELU": ("{0.01f}", 1),
     "SOFTPLUS": ("{0.0f}", 1),
@@ -107,6 +108,9 @@ NEXT_STEPS_C = [
 # Limits used by the interactive UI only (the command line is not restricted).
 MAX_HIDDEN_LAYERS = 16
 MAX_NEURONS = 10000
+
+# Soft size threshold for the generated static float arrays.
+LARGE_LAYOUT_WARN_BYTES = 8 * 1024 * 1024
 
 
 # -----------------------------------------------------------------------------
@@ -172,7 +176,7 @@ HEADER_C = """
 #include <stddef.h> // NULL
 
 {data_arrays}
-g_page_t page[{n_pages}];
+g_page_t page[{n_pages}] = {{0}};
 
 g_pages_t mlp_layout_to_pages(void) {{
 {neuron_init}
@@ -270,11 +274,11 @@ def validate_setup(layers, activations, learning_rates, momentums, loss_type):
         if act not in ACTIVATION_FUNCTIONS:
             raise ValueError(f"Unknown activation: {act}")
     for lr in learning_rates:
-        if lr < 0:
-            raise ValueError("Learning rates must be >= 0.")
+        if not math.isfinite(lr) or lr < 0:
+            raise ValueError("Learning rates must be finite and >= 0.")
     for m in momentums:
-        if m < 0 or m >= 1:
-            raise ValueError("Momentum must be in [0, 1).")
+        if not math.isfinite(m) or m < 0 or m >= 1:
+            raise ValueError("Momentum must be finite and in [0, 1).")
     if loss_type not in ("LOSS_MSE", "LOSS_CROSS_ENTROPY"):
         raise ValueError("loss must be LOSS_MSE or LOSS_CROSS_ENTROPY.")
     if activations[-1] == "SOFTMAX" and loss_type != "LOSS_CROSS_ENTROPY":
@@ -283,6 +287,12 @@ def validate_setup(layers, activations, learning_rates, momentums, loss_type):
         warnings.append("LOSS_CROSS_ENTROPY is intended for a SOFTMAX output layer.")
     if "SOFTMAX" in activations[:-1]:
         warnings.append("SOFTMAX is normally used only on the output layer.")
+    size = estimate_float_bytes(layers)
+    if size > LARGE_LAYOUT_WARN_BYTES:
+        warnings.append(
+            f"Layout declares about {size / (1024 * 1024):.1f} MiB of static "
+            "float data; confirm this fits your target."
+        )
     return warnings
 
 
@@ -451,22 +461,29 @@ def render_files(
     return header, source
 
 
+_clang_format_available = None
+
+
+def clang_format_available():
+    """Return True if clang-format is on PATH (probed once per process)."""
+    global _clang_format_available
+    if _clang_format_available is None:
+        _clang_format_available = shutil.which("clang-format") is not None
+    return _clang_format_available
+
+
 def clang_format(path):
     """Format a file in place with clang-format. Returns False if unavailable."""
+    if not clang_format_available():
+        return False
     try:
-        subprocess.run(
-            ["clang-format", "--version"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
         subprocess.run(["clang-format", "-i", path], check=True)
         return True
     except (subprocess.CalledProcessError, FileNotFoundError):
         return False
 
 
-def write_outputs(output_dir, header, source):
+def write_outputs(output_dir, header, source, overwrite=False):
     """Write mlp_layout.h/.c into output_dir. Returns the status lines to show."""
     messages = []
     for filename, text, kind in (
@@ -474,6 +491,12 @@ def write_outputs(output_dir, header, source):
         ("mlp_layout.c", source, "Source"),
     ):
         path = os.path.join(output_dir, filename)
+        if os.path.exists(path) and not overwrite:
+            messages.append(
+                f"{kind} file '{filename}' already exists; skipped "
+                "(use --overwrite to replace)."
+            )
+            continue
         with open(path, "w") as f:
             f.write(text)
         messages.append(f"{kind} file '{filename}' generated successfully.")
@@ -519,6 +542,9 @@ def _ask_float(prompt, default, min_value=None, max_exclusive=None):
             except ValueError:
                 print("Please enter a number.")
                 continue
+        if not math.isfinite(value):
+            print("Please enter a finite number.")
+            continue
         if min_value is not None and value < min_value:
             print(f"Please enter a value >= {min_value}.")
             continue
@@ -550,11 +576,11 @@ def _ask_activation(prompt, default):
         print(f"Please choose one of: {', '.join(ACTIVATION_FUNCTIONS)}")
 
 
-def prompt_easy():
+def prompt_easy(task_hint="classification"):
     print("\nEasy setup (recommended for beginners)")
     print("Answer a few questions and I will propose a suitable MLP layout.\n")
     task = _ask_choice(
-        "What is your task?", ["classification", "regression"], "classification"
+        "What is your task?", ["classification", "regression"], task_hint
     )
     n_inputs = _ask_int("How many input values (features) per sample?", min_value=1)
     n_outputs = _ask_int(
@@ -872,6 +898,42 @@ if TEXTUAL_AVAILABLE:
         def action_close(self):
             self.dismiss(False)
 
+    class ConfirmOverwriteScreen(ModalScreen):
+        """Ask before replacing existing generated files."""
+
+        BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "cancel", "Cancel")]
+
+        DEFAULT_CSS = """
+        ConfirmOverwriteScreen { align: center middle; }
+        #confirm-dialog {
+            width: 72; max-width: 95%; height: auto;
+            padding: 1 2; border: round $warning; background: $surface;
+        }
+        #confirm-title { text-style: bold; color: $warning; margin-bottom: 1; }
+        #confirm-buttons { height: auto; margin-top: 1; align-horizontal: right; }
+        #confirm-buttons Button { margin-left: 2; }
+        """
+
+        def __init__(self, existing_files):
+            super().__init__()
+            self.existing_files = existing_files
+
+        def compose(self) -> ComposeResult:
+            names = ", ".join(self.existing_files)
+            with Vertical(id="confirm-dialog"):
+                yield Label("Overwrite existing files?", id="confirm-title")
+                yield Static(f"{names} already exist in the output directory.")
+                with Horizontal(id="confirm-buttons"):
+                    yield Button("Cancel", id="cancel")
+                    yield Button("Overwrite", id="overwrite", variant="primary")
+
+        def on_button_pressed(self, event):
+            event.stop()
+            self.dismiss(event.button.id == "overwrite")
+
+        def action_cancel(self):
+            self.dismiss(False)
+
     class MlpLayoutApp(App):
         """Edit an MLP layout, preview the generated C code and write it."""
 
@@ -922,6 +984,7 @@ if TEXTUAL_AVAILABLE:
             lr_decay=1.0,
             lr_multiplier=1.0,
             output_dir=".",
+            overwrite=False,
         ):
             super().__init__()
             self.task_name = task
@@ -929,6 +992,7 @@ if TEXTUAL_AVAILABLE:
             self.lr_decay_text = str(lr_decay)
             self.lr_mult_text = str(lr_multiplier)
             self.outdir_text = output_dir
+            self.overwrite_default = overwrite
             self.layer_rows = [
                 self._new_row(4, None),
                 self._new_row(8, HIDDEN_DEFAULT),
@@ -936,7 +1000,7 @@ if TEXTUAL_AVAILABLE:
             ]
             self.last_messages = []
             self.last_outdir = output_dir
-            self.has_clang_format = shutil.which("clang-format") is not None
+            self.has_clang_format = clang_format_available()
             self._preview_timer = None
 
         @staticmethod
@@ -1137,11 +1201,7 @@ if TEXTUAL_AVAILABLE:
             self.schedule_preview()
 
         async def on_button_pressed(self, event):
-            if event.button.id == "suggest":
-                await self.action_suggest()
-            elif event.button.id == "generate":
-                self.action_generate()
-            elif event.button.id == "browse":
+            if event.button.id == "browse":
                 self.action_browse()
 
         async def apply_hidden_count(self, text):
@@ -1196,6 +1256,23 @@ if TEXTUAL_AVAILABLE:
                 self.notify("Fix the highlighted fields first.", severity="error")
                 return
             outdir = self.query_one("#outdir", Input).value.strip() or "."
+            existing = [
+                name
+                for name in ("mlp_layout.h", "mlp_layout.c")
+                if os.path.exists(os.path.join(outdir, name))
+            ]
+            if existing and not self.overwrite_default:
+                self.push_screen(
+                    ConfirmOverwriteScreen(existing),
+                    lambda overwrite: (
+                        overwrite
+                        and self._finish_generate(params, outdir, overwrite=True)
+                    ),
+                )
+            else:
+                self._finish_generate(params, outdir, overwrite=bool(existing))
+
+        def _finish_generate(self, params, outdir, overwrite=False):
             try:
                 os.makedirs(outdir, exist_ok=True)
                 header, source = render_files(
@@ -1207,7 +1284,7 @@ if TEXTUAL_AVAILABLE:
                     params["lr_decay"],
                     params["lr_multiplier"],
                 )
-                messages = write_outputs(outdir, header, source)
+                messages = write_outputs(outdir, header, source, overwrite=overwrite)
             except OSError as exc:
                 self.notify(f"Could not write the files: {exc}", severity="error")
                 return
@@ -1255,10 +1332,6 @@ if TEXTUAL_AVAILABLE:
                     mom = 0.0
                 momentums.append(mom)
 
-            if not _valid_hidden_count(self.query_one("#hidden-count", Input).value):
-                errors.append(
-                    f"Hidden layers must be a whole number from 0 to {MAX_HIDDEN_LAYERS}."
-                )
             lr_decay = _to_float(self.query_one("#lr-decay", Input).value)
             if lr_decay is None or lr_decay <= 0:
                 errors.append("LR decay must be a number greater than 0.")
@@ -1390,6 +1463,7 @@ def run_tui(args):
         lr_decay=args.lr_decay,
         lr_multiplier=args.lr_multiplier,
         output_dir=args.output_dir,
+        overwrite=args.overwrite,
     )
     app.run()
     if app.last_messages:
@@ -1412,6 +1486,16 @@ def tui_available():
         )
         return False
     return True
+
+
+def _positive_float(text):
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("must be a finite value > 0")
+    return value
 
 
 def main():
@@ -1442,13 +1526,13 @@ def main():
     )
     parser.add_argument(
         "--lr-decay",
-        type=float,
+        type=_positive_float,
         default=1.0,
         help="Recommended runtime lr_decay (default: 1.0)",
     )
     parser.add_argument(
         "--lr-multiplier",
-        type=float,
+        type=_positive_float,
         default=1.0,
         help="Recommended runtime lr_multiplier (default: 1.0)",
     )
@@ -1472,6 +1556,11 @@ def main():
         "--output-dir",
         default=".",
         help="Directory for mlp_layout.h/.c (default: current directory)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace existing mlp_layout.h/.c files (default: refuse)",
     )
     args = parser.parse_args()
 
@@ -1533,10 +1622,17 @@ def main():
             momentums = prompt_momentums(len(layers) - 1)
             task = args.task
         else:
-            layers, activations, learning_rates, momentums, task = prompt_easy()
+            layers, activations, learning_rates, momentums, task = prompt_easy(
+                args.task
+            )
 
     loss_type = recommend_loss(activations, task, args.loss)
-    warnings = validate_setup(layers, activations, learning_rates, momentums, loss_type)
+    try:
+        warnings = validate_setup(
+            layers, activations, learning_rates, momentums, loss_type
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     for w in warnings:
         print(f"Warning: {w}")
 
@@ -1549,7 +1645,9 @@ def main():
         args.lr_decay,
         args.lr_multiplier,
     )
-    for message in write_outputs(args.output_dir, header, source):
+    for message in write_outputs(
+        args.output_dir, header, source, overwrite=args.overwrite
+    ):
         print(message)
 
     print("\nNext steps (C):")
