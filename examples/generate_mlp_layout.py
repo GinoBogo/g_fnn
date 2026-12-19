@@ -56,6 +56,63 @@ try:
 except ImportError:
     TEXTUAL_AVAILABLE = False
 
+
+# -----------------------------------------------------------------------------
+# Constants
+# -----------------------------------------------------------------------------
+
+ACTIVATION_FUNCTIONS = [
+    "LINEAR",
+    "TANH",
+    "RELU",
+    "LEAKY_RELU",
+    "PRELU",
+    "SWISH",
+    "ELU",
+    "SOFTPLUS",
+    "GELU",
+    "HARD_SWISH",
+    "SIGMOID",
+    "SOFTMAX",
+]
+
+# Activations that are good defaults for beginners.
+HIDDEN_DEFAULT = "LEAKY_RELU"
+CLASS_OUTPUT_DEFAULT = "SOFTMAX"
+REG_OUTPUT_DEFAULT = "LINEAR"
+
+AF_ARGS_INIT = {
+    "LINEAR": ("{0.0f}", 1),
+    "TANH": ("{0.0f}", 1),
+    "RELU": ("{0.0f}", 1),
+    "LEAKY_RELU": ("{0.01f}", 1),
+    "PRELU": ("{0.01f}", 1),
+    "SWISH": ("{0.01f}", 1),
+    "ELU": ("{0.01f}", 1),
+    "SOFTPLUS": ("{0.0f}", 1),
+    "GELU": ("{0.0f}", 1),
+    "HARD_SWISH": ("{0.0f}", 1),
+    "SIGMOID": ("{0.0f}", 1),
+    "SOFTMAX": ("{0.0f, 0.0f}", 2),
+}
+
+
+NEXT_STEPS_C = [
+    "  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);",
+    "  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);",
+    "  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */",
+    "  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.",
+]
+
+# Limits used by the interactive UI only (the command line is not restricted).
+MAX_HIDDEN_LAYERS = 16
+MAX_NEURONS = 10000
+
+
+# -----------------------------------------------------------------------------
+# C templates
+# -----------------------------------------------------------------------------
+
 HEADER_H = """
 // -----------------------------------------------------------------------------
 // @file mlp_layout.h
@@ -99,6 +156,7 @@ void      mlp_layout_apply_training_defaults(g_mlp_t *net);
 // -----------------------------------------------------------------------------
 // End of File
 """
+
 
 HEADER_C = """
 // -----------------------------------------------------------------------------
@@ -156,52 +214,10 @@ void mlp_layout_apply_training_defaults(g_mlp_t *net) {{
 // End of File
 """
 
-ACTIVATION_FUNCTIONS = [
-    "LINEAR",
-    "TANH",
-    "RELU",
-    "LEAKY_RELU",
-    "PRELU",
-    "SWISH",
-    "ELU",
-    "SOFTPLUS",
-    "GELU",
-    "HARD_SWISH",
-    "SIGMOID",
-    "SOFTMAX",
-]
 
-# Activations that are good defaults for beginners.
-HIDDEN_DEFAULT = "LEAKY_RELU"
-CLASS_OUTPUT_DEFAULT = "SOFTMAX"
-REG_OUTPUT_DEFAULT = "LINEAR"
-
-AF_ARGS_INIT = {
-    "LINEAR": ("{0.0f}", 1),
-    "TANH": ("{0.0f}", 1),
-    "RELU": ("{0.0f}", 1),
-    "LEAKY_RELU": ("{0.01f}", 1),
-    "PRELU": ("{0.01f}", 1),
-    "SWISH": ("{0.01f}", 1),
-    "ELU": ("{0.01f}", 1),
-    "SOFTPLUS": ("{0.0f}", 1),
-    "GELU": ("{0.0f}", 1),
-    "HARD_SWISH": ("{0.0f}", 1),
-    "SIGMOID": ("{0.0f}", 1),
-    "SOFTMAX": ("{0.0f, 0.0f}", 2),
-}
-
-
-NEXT_STEPS_C = [
-    "  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);",
-    "  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);",
-    "  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */",
-    "  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.",
-]
-
-# Limits used by the interactive UI only (the command line is not restricted).
-MAX_HIDDEN_LAYERS = 16
-MAX_NEURONS = 10000
+# -----------------------------------------------------------------------------
+# Domain/model helpers
+# -----------------------------------------------------------------------------
 
 
 def suggest_hidden_sizes(n_inputs, n_outputs, n_hidden):
@@ -226,6 +242,253 @@ def default_output_activation(task, n_outputs):
     if task == "classification":
         return CLASS_OUTPUT_DEFAULT if n_outputs > 1 else "SIGMOID"
     return REG_OUTPUT_DEFAULT
+
+
+def recommend_loss(activations, task, explicit_loss=None):
+    if explicit_loss:
+        return explicit_loss
+    if activations and activations[-1] == "SOFTMAX":
+        return "LOSS_CROSS_ENTROPY"
+    if task == "classification" and activations and activations[-1] == "SIGMOID":
+        return "LOSS_MSE"
+    return "LOSS_MSE"
+
+
+def validate_setup(layers, activations, learning_rates, momentums, loss_type):
+    warnings = []
+    if any(n < 1 for n in layers):
+        raise ValueError("All layer sizes must be >= 1.")
+    if len(layers) < 2:
+        raise ValueError("Need at least 2 layers (input and output).")
+    if len(activations) != len(layers) - 1:
+        raise ValueError("Activations count must match hidden+output layers.")
+    if len(learning_rates) != len(layers) - 1:
+        raise ValueError("Learning rates count must match hidden+output layers.")
+    if len(momentums) != len(layers) - 1:
+        raise ValueError("Momentums count must match hidden+output layers.")
+    for act in activations:
+        if act not in ACTIVATION_FUNCTIONS:
+            raise ValueError(f"Unknown activation: {act}")
+    for lr in learning_rates:
+        if lr < 0:
+            raise ValueError("Learning rates must be >= 0.")
+    for m in momentums:
+        if m < 0 or m >= 1:
+            raise ValueError("Momentum must be in [0, 1).")
+    if loss_type not in ("LOSS_MSE", "LOSS_CROSS_ENTROPY"):
+        raise ValueError("loss must be LOSS_MSE or LOSS_CROSS_ENTROPY.")
+    if activations[-1] == "SOFTMAX" and loss_type != "LOSS_CROSS_ENTROPY":
+        warnings.append("SOFTMAX output usually pairs with LOSS_CROSS_ENTROPY.")
+    if loss_type == "LOSS_CROSS_ENTROPY" and activations[-1] != "SOFTMAX":
+        warnings.append("LOSS_CROSS_ENTROPY is intended for a SOFTMAX output layer.")
+    if "SOFTMAX" in activations[:-1]:
+        warnings.append("SOFTMAX is normally used only on the output layer.")
+    return warnings
+
+
+# -----------------------------------------------------------------------------
+# Code generation and file output
+# -----------------------------------------------------------------------------
+
+
+def generate_data_arrays(layers, activations, learning_rates, momentums):
+    n_layers = len(layers)
+    lines = []
+    for i in range(n_layers):
+        lname = f"L{i:02d}"
+        block = []
+        if i == 0:
+            block.append(("float", f"{lname}_Y[{layers[i]}]", "= {0.0f};"))  # vector
+            lines.append(f"// layer {i}: input layer")
+        else:
+            act = activations[i - 1]
+            lr = learning_rates[i - 1]
+            mom = momentums[i - 1]
+            if act == "PRELU":
+                # PRELU needs one slope per neuron in this layer
+                af_args_len = layers[i]
+                af_args_init = "{" + ", ".join(["0.01f"] * af_args_len) + "}"
+            else:
+                af_args_init, af_args_len = AF_ARGS_INIT.get(act, ("{0.0f}", 1))
+            lines.append(
+                f"// layer {i}: {'output' if i == n_layers - 1 else 'hidden'} layer"
+            )
+            block.append(
+                ("float", f"{lname}_W[{layers[i]}][{layers[i - 1] + 1}]", "= {{0.0f}};")
+            )  # matrix
+            block.extend(
+                [
+                    ("float", f"{lname}_Z[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_Y[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_dY_dZ[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_dE_dY[{layers[i]}]", "= {0.0f};"),  # vector
+                    ("float", f"{lname}_LR", f"= {lr}f;"),
+                    ("float", f"{lname}_MOMENTUM", f"= {mom}f;"),
+                    ("g_act_func_type_t", f"{lname}_AF_TYPE", f"= {act};"),
+                    (
+                        "float",
+                        f"{lname}_AF_ARGS[{af_args_len}]",
+                        f"= {af_args_init};",
+                    ),  # vector
+                ]
+            )
+            # caller-owned neurons and momentum buffer (same shape as W)
+            block.append(("g_neuron_t", f"{lname}_NEURONS[{layers[i]}]", "= {0};"))
+            block.append(
+                (
+                    "float",
+                    f"{lname}_V[{layers[i]}][{layers[i - 1] + 1}]",
+                    "= {{0.0f}};",
+                )
+            )
+        # Alignment
+        max_type = max(len(t) for t, n, v in block)
+        max_name = max(len(n) for t, n, v in block)
+        for t, n, v in block:
+            lines.append(f"{t.ljust(max_type)} {n.ljust(max_name)} {v}")
+        lines.append("")  # Blank line between layers
+    # Caller-owned MLP resources (layers + neuron descriptors)
+    lines.append("// Caller-owned MLP resources (bound before Create)")
+    lines.append(f"g_layer_t mlp_layers[{n_layers - 1}] = {{0}};")
+    lines.append(f"g_neurons_t mlp_neurons[{n_layers - 1}] = {{0}};")
+    lines.append("")
+
+    # Target output (for last layer)
+    lines.append(f"// layer {n_layers - 1}: actual outputs (Y target)")
+    lines.append(f"float OUT_YT[{layers[-1]}] = {{0.0f}};\n")
+    return "\n".join(lines)
+
+
+def generate_linking_body(layers):
+    n_layers = len(layers)
+    lines = []
+    for i in range(1, n_layers):  # Only hidden and output layers
+        lname = f"L{i:02d}"
+        idx = i - 1  # page[0] = first hidden, page[n_pages-1] = output
+        # Determine the input vector for this layer
+        if i == 1:
+            x_name = "L00_Y"
+            x_len = "SIZEOF(L00_Y)"
+        else:
+            x_name = f"L{i - 1:02d}_Y"
+            x_len = f"SIZEOF(L{i - 1:02d}_Y)"
+        assigns = [
+            ("l_id", f"{idx}"),
+            ("x.ptr", f"{x_name}"),
+            ("x.len", f"{x_len}"),
+            ("w.ptr", f"(float *){lname}_W"),
+            ("w.row", f"SIZEOF({lname}_W)"),
+            ("w.col", f"SIZEOF({lname}_W[0])"),
+            ("z.ptr", f"{lname}_Z"),
+            ("z.len", f"SIZEOF({lname}_Z)"),
+            ("y.ptr", f"{lname}_Y"),
+            ("y.len", f"SIZEOF({lname}_Y)"),
+            ("dy_dz.ptr", f"{lname}_dY_dZ"),
+            ("dy_dz.len", f"SIZEOF({lname}_dY_dZ)"),
+            ("de_dy.ptr", f"{lname}_dE_dY"),
+            ("de_dy.len", f"SIZEOF({lname}_dE_dY)"),
+            ("velocity.ptr", f"(float *){lname}_V"),
+            ("velocity.row", f"SIZEOF({lname}_V)"),
+            ("velocity.col", f"SIZEOF({lname}_V[0])"),
+            ("lr", f"{lname}_LR"),
+            ("lr_base", f"{lname}_LR"),
+            ("momentum", f"{lname}_MOMENTUM"),
+            ("af_type", f"{lname}_AF_TYPE"),
+            ("af_args.ptr", f"{lname}_AF_ARGS"),
+            ("af_args.len", f"SIZEOF({lname}_AF_ARGS)"),
+        ]
+        lines.append(f"    // Layer {i}")
+        lines.append(f"    g_page_reset(&page[{idx}]);")
+        max_field = max(len(a[0]) for a in assigns)
+        for field, value in assigns:
+            lines.append(f"    page[{idx}].{field.ljust(max_field)} = {value};")
+    return "\n".join(lines)
+
+
+def generate_neuron_init(layers):
+    n_layers = len(layers)
+    lines = []
+    for i in range(1, n_layers):
+        lname = f"L{i:02d}"
+        k = i - 1
+        lines.append(f"    mlp_neurons[{k}].ptr = {lname}_NEURONS;")
+        lines.append(f"    mlp_neurons[{k}].len = SIZEOF({lname}_NEURONS);")
+    return "\n".join(lines)
+
+
+def render_files(
+    layers,
+    activations,
+    learning_rates,
+    momentums,
+    loss_type,
+    lr_decay=1.0,
+    lr_multiplier=1.0,
+    date=None,
+):
+    """Return (header_text, source_text) for mlp_layout.h and mlp_layout.c."""
+    n_pages = len(layers) - 1
+    if date is None:
+        date = datetime.datetime.now().strftime("%B, %Y")
+    header = HEADER_H.format(
+        date=date,
+        n_pages=n_pages,
+        n_resources=n_pages,
+        out_size=layers[-1],
+        loss_type=loss_type,
+        lr_decay=lr_decay,
+        lr_multiplier=lr_multiplier,
+    )
+    source = HEADER_C.format(
+        date=date,
+        data_arrays=generate_data_arrays(
+            layers, activations, learning_rates, momentums
+        ),
+        n_pages=n_pages,
+        body=generate_linking_body(layers),
+        neuron_init=generate_neuron_init(layers),
+    )
+    return header, source
+
+
+def clang_format(path):
+    """Format a file in place with clang-format. Returns False if unavailable."""
+    try:
+        subprocess.run(
+            ["clang-format", "--version"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(["clang-format", "-i", path], check=True)
+        return True
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return False
+
+
+def write_outputs(output_dir, header, source):
+    """Write mlp_layout.h/.c into output_dir. Returns the status lines to show."""
+    messages = []
+    for filename, text, kind in (
+        ("mlp_layout.h", header, "Header"),
+        ("mlp_layout.c", source, "Source"),
+    ):
+        path = os.path.join(output_dir, filename)
+        with open(path, "w") as f:
+            f.write(text)
+        messages.append(f"{kind} file '{filename}' generated successfully.")
+        if clang_format(path):
+            messages.append(f"  Formatted '{filename}' with clang-format.")
+        else:
+            messages.append(
+                f"  clang-format not available; skipping formatting of '{filename}'."
+            )
+    return messages
+
+
+# -----------------------------------------------------------------------------
+# CLI wizard (text prompts)
+# -----------------------------------------------------------------------------
 
 
 def _ask_int(prompt, min_value=1, default=None):
@@ -419,245 +682,8 @@ def prompt_momentums(n_hidden_output):
     return momentums
 
 
-def generate_data_arrays(layers, activations, learning_rates, momentums):
-    n_layers = len(layers)
-    lines = []
-    for i in range(n_layers):
-        lname = f"L{i:02d}"
-        block = []
-        if i == 0:
-            block.append(("float", f"{lname}_Y[{layers[i]}]", "= {0.0f};"))  # vector
-            lines.append(f"// layer {i}: input layer")
-        else:
-            act = activations[i - 1]
-            lr = learning_rates[i - 1]
-            mom = momentums[i - 1]
-            if act == "PRELU":
-                # PRELU needs one slope per neuron in this layer
-                af_args_len = layers[i]
-                af_args_init = "{" + ", ".join(["0.01f"] * af_args_len) + "}"
-            else:
-                af_args_init, af_args_len = AF_ARGS_INIT.get(act, ("{0.0f}", 1))
-            lines.append(
-                f"// layer {i}: {'output' if i == n_layers - 1 else 'hidden'} layer"
-            )
-            block.append(
-                ("float", f"{lname}_W[{layers[i]}][{layers[i - 1] + 1}]", "= {{0.0f}};")
-            )  # matrix
-            block.extend(
-                [
-                    ("float", f"{lname}_Z[{layers[i]}]", "= {0.0f};"),  # vector
-                    ("float", f"{lname}_Y[{layers[i]}]", "= {0.0f};"),  # vector
-                    ("float", f"{lname}_dY_dZ[{layers[i]}]", "= {0.0f};"),  # vector
-                    ("float", f"{lname}_dE_dY[{layers[i]}]", "= {0.0f};"),  # vector
-                    ("float", f"{lname}_LR", f"= {lr}f;"),
-                    ("float", f"{lname}_MOMENTUM", f"= {mom}f;"),
-                    ("g_act_func_type_t", f"{lname}_AF_TYPE", f"= {act};"),
-                    (
-                        "float",
-                        f"{lname}_AF_ARGS[{af_args_len}]",
-                        f"= {af_args_init};",
-                    ),  # vector
-                ]
-            )
-            # caller-owned neurons and momentum buffer (same shape as W)
-            block.append(("g_neuron_t", f"{lname}_NEURONS[{layers[i]}]", "= {0};"))
-            block.append(
-                (
-                    "float",
-                    f"{lname}_V[{layers[i]}][{layers[i - 1] + 1}]",
-                    "= {{0.0f}};",
-                )
-            )
-        # Alignment
-        max_type = max(len(t) for t, n, v in block)
-        max_name = max(len(n) for t, n, v in block)
-        for t, n, v in block:
-            lines.append(f"{t.ljust(max_type)} {n.ljust(max_name)} {v}")
-        lines.append("")  # Blank line between layers
-    # Caller-owned MLP resources (layers + neuron descriptors)
-    lines.append("// Caller-owned MLP resources (bound before Create)")
-    lines.append(f"g_layer_t mlp_layers[{n_layers - 1}] = {{0}};")
-    lines.append(f"g_neurons_t mlp_neurons[{n_layers - 1}] = {{0}};")
-    lines.append("")
-
-    # Target output (for last layer)
-    lines.append(f"// layer {n_layers - 1}: actual outputs (Y target)")
-    lines.append(f"float OUT_YT[{layers[-1]}] = {{0.0f}};\n")
-    return "\n".join(lines)
-
-
-def generate_linking_body(layers):
-    n_layers = len(layers)
-    lines = []
-    for i in range(1, n_layers):  # Only hidden and output layers
-        lname = f"L{i:02d}"
-        idx = i - 1  # page[0] = first hidden, page[n_pages-1] = output
-        # Determine the input vector for this layer
-        if i == 1:
-            x_name = "L00_Y"
-            x_len = "SIZEOF(L00_Y)"
-        else:
-            x_name = f"L{i - 1:02d}_Y"
-            x_len = f"SIZEOF(L{i - 1:02d}_Y)"
-        assigns = [
-            ("l_id", f"{idx}"),
-            ("x.ptr", f"{x_name}"),
-            ("x.len", f"{x_len}"),
-            ("w.ptr", f"(float *){lname}_W"),
-            ("w.row", f"SIZEOF({lname}_W)"),
-            ("w.col", f"SIZEOF({lname}_W[0])"),
-            ("z.ptr", f"{lname}_Z"),
-            ("z.len", f"SIZEOF({lname}_Z)"),
-            ("y.ptr", f"{lname}_Y"),
-            ("y.len", f"SIZEOF({lname}_Y)"),
-            ("dy_dz.ptr", f"{lname}_dY_dZ"),
-            ("dy_dz.len", f"SIZEOF({lname}_dY_dZ)"),
-            ("de_dy.ptr", f"{lname}_dE_dY"),
-            ("de_dy.len", f"SIZEOF({lname}_dE_dY)"),
-            ("velocity.ptr", f"(float *){lname}_V"),
-            ("velocity.row", f"SIZEOF({lname}_V)"),
-            ("velocity.col", f"SIZEOF({lname}_V[0])"),
-            ("lr", f"{lname}_LR"),
-            ("lr_base", f"{lname}_LR"),
-            ("momentum", f"{lname}_MOMENTUM"),
-            ("af_type", f"{lname}_AF_TYPE"),
-            ("af_args.ptr", f"{lname}_AF_ARGS"),
-            ("af_args.len", f"SIZEOF({lname}_AF_ARGS)"),
-        ]
-        lines.append(f"    // Layer {i}")
-        lines.append(f"    g_page_reset(&page[{idx}]);")
-        max_field = max(len(a[0]) for a in assigns)
-        for field, value in assigns:
-            lines.append(f"    page[{idx}].{field.ljust(max_field)} = {value};")
-    return "\n".join(lines)
-
-
-def generate_neuron_init(layers):
-    n_layers = len(layers)
-    lines = []
-    for i in range(1, n_layers):
-        lname = f"L{i:02d}"
-        k = i - 1
-        lines.append(f"    mlp_neurons[{k}].ptr = {lname}_NEURONS;")
-        lines.append(f"    mlp_neurons[{k}].len = SIZEOF({lname}_NEURONS);")
-    return "\n".join(lines)
-
-
-def recommend_loss(activations, task, explicit_loss=None):
-    if explicit_loss:
-        return explicit_loss
-    if activations and activations[-1] == "SOFTMAX":
-        return "LOSS_CROSS_ENTROPY"
-    if task == "classification" and activations and activations[-1] == "SIGMOID":
-        return "LOSS_MSE"
-    return "LOSS_MSE"
-
-
-def validate_setup(layers, activations, learning_rates, momentums, loss_type):
-    warnings = []
-    if any(n < 1 for n in layers):
-        raise ValueError("All layer sizes must be >= 1.")
-    if len(layers) < 2:
-        raise ValueError("Need at least 2 layers (input and output).")
-    if len(activations) != len(layers) - 1:
-        raise ValueError("Activations count must match hidden+output layers.")
-    if len(learning_rates) != len(layers) - 1:
-        raise ValueError("Learning rates count must match hidden+output layers.")
-    if len(momentums) != len(layers) - 1:
-        raise ValueError("Momentums count must match hidden+output layers.")
-    for act in activations:
-        if act not in ACTIVATION_FUNCTIONS:
-            raise ValueError(f"Unknown activation: {act}")
-    for lr in learning_rates:
-        if lr < 0:
-            raise ValueError("Learning rates must be >= 0.")
-    for m in momentums:
-        if m < 0 or m >= 1:
-            raise ValueError("Momentum must be in [0, 1).")
-    if loss_type not in ("LOSS_MSE", "LOSS_CROSS_ENTROPY"):
-        raise ValueError("loss must be LOSS_MSE or LOSS_CROSS_ENTROPY.")
-    if activations[-1] == "SOFTMAX" and loss_type != "LOSS_CROSS_ENTROPY":
-        warnings.append("SOFTMAX output usually pairs with LOSS_CROSS_ENTROPY.")
-    if loss_type == "LOSS_CROSS_ENTROPY" and activations[-1] != "SOFTMAX":
-        warnings.append("LOSS_CROSS_ENTROPY is intended for a SOFTMAX output layer.")
-    if "SOFTMAX" in activations[:-1]:
-        warnings.append("SOFTMAX is normally used only on the output layer.")
-    return warnings
-
-
-def render_files(
-    layers,
-    activations,
-    learning_rates,
-    momentums,
-    loss_type,
-    lr_decay=1.0,
-    lr_multiplier=1.0,
-    date=None,
-):
-    """Return (header_text, source_text) for mlp_layout.h and mlp_layout.c."""
-    n_pages = len(layers) - 1
-    if date is None:
-        date = datetime.datetime.now().strftime("%B, %Y")
-    header = HEADER_H.format(
-        date=date,
-        n_pages=n_pages,
-        n_resources=n_pages,
-        out_size=layers[-1],
-        loss_type=loss_type,
-        lr_decay=lr_decay,
-        lr_multiplier=lr_multiplier,
-    )
-    source = HEADER_C.format(
-        date=date,
-        data_arrays=generate_data_arrays(
-            layers, activations, learning_rates, momentums
-        ),
-        n_pages=n_pages,
-        body=generate_linking_body(layers),
-        neuron_init=generate_neuron_init(layers),
-    )
-    return header, source
-
-
-def clang_format(path):
-    """Format a file in place with clang-format. Returns False if unavailable."""
-    try:
-        subprocess.run(
-            ["clang-format", "--version"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(["clang-format", "-i", path], check=True)
-        return True
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return False
-
-
-def write_outputs(output_dir, header, source):
-    """Write mlp_layout.h/.c into output_dir. Returns the status lines to show."""
-    messages = []
-    for filename, text, kind in (
-        ("mlp_layout.h", header, "Header"),
-        ("mlp_layout.c", source, "Source"),
-    ):
-        path = os.path.join(output_dir, filename)
-        with open(path, "w") as f:
-            f.write(text)
-        messages.append(f"{kind} file '{filename}' generated successfully.")
-        if clang_format(path):
-            messages.append(f"  Formatted '{filename}' with clang-format.")
-        else:
-            messages.append(
-                f"  clang-format not available; skipping formatting of '{filename}'."
-            )
-    return messages
-
-
 # -----------------------------------------------------------------------------
-# Interactive terminal UI (Textual)
+# TUI helpers
 # -----------------------------------------------------------------------------
 
 
@@ -757,6 +783,10 @@ def render_network(layers, activations):
     return text
 
 
+# -----------------------------------------------------------------------------
+# Textual UI (optional)
+# -----------------------------------------------------------------------------
+
 if TEXTUAL_AVAILABLE:
 
     class BrowseDirScreen(ModalScreen):
@@ -791,7 +821,9 @@ if TEXTUAL_AVAILABLE:
                     yield Button("Select", id="select", variant="primary")
                     yield Button("Cancel", id="cancel")
 
-        def on_directory_tree_directory_selected(self, event: DirectoryTree.DirectorySelected) -> None:
+        def on_directory_tree_directory_selected(
+            self, event: DirectoryTree.DirectorySelected
+        ) -> None:
             self.selected_dir = str(event.path)
             self.query_one("#browse-path", Static).update(self.selected_dir)
 
@@ -1344,6 +1376,11 @@ if TEXTUAL_AVAILABLE:
                     style="dim",
                 )
             self.query_one("#status", Static).update(status)
+
+
+# -----------------------------------------------------------------------------
+# Entrypoints
+# -----------------------------------------------------------------------------
 
 
 def run_tui(args):
