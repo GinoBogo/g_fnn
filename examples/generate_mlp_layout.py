@@ -65,6 +65,8 @@ HEADER_C = """
 
 #include "mlp_layout.h"
 
+#include <stddef.h> // NULL
+
 {data_arrays}
 g_page_t page[{n_pages}];
 
