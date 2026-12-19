@@ -79,6 +79,7 @@ typedef struct g_layer_t {
      * but keeps the caller-owned neuron array bound for a retry.
      */
     bool (*Create)(struct g_layer_t *self, g_page_t *page, int l_id);
+
     /**
      * @brief Reset the layer and its neurons without freeing caller memory.
      *
@@ -87,10 +88,12 @@ typedef struct g_layer_t {
      * page->velocity remain caller-owned and are untouched here.
      */
     void (*Destroy)(struct g_layer_t *self);
+
     /**
      * @brief Randomize weights (He or Xavier, by activation).
      */
     void (*Init_Weights)(struct g_layer_t *self, float bias);
+
     /**
      * @brief Copy this layer's weights into @p dst.
      *
@@ -104,6 +107,7 @@ typedef struct g_layer_t {
      *         unsafe layer.
      */
     bool (*Get_Weights)(const struct g_layer_t *self, float *dst, int count);
+
     /**
      * @brief Replace this layer's weights in place.
      *
@@ -119,18 +123,22 @@ typedef struct g_layer_t {
      *         mismatch or non-finite source values.
      */
     bool (*Set_Weights)(struct g_layer_t *self, const float *src, int count);
+
     /**
      * @brief Forward phase for this layer: all Z, then all Y.
      */
     void (*Step_Forward)(struct g_layer_t *self);
+
     /**
      * @brief Propagate dE/dy from the next layer into this layer.
      */
     void (*Step_Errors)(struct g_layer_t *self, struct g_layer_t *next);
+
     /**
      * @brief Adapt this layer's learning rate from its gradient magnitude.
      */
     void (*Step_Adjust)(struct g_layer_t *self);
+
     /**
      * @brief Apply this layer's SGD update (incl. PReLU beta).
      */
@@ -186,7 +194,6 @@ extern void g_layer_vtable(g_layer_t *self);
  * @return true if and only if every invariant holds.
  */
 extern bool g_layer_page_check(const g_page_t *page, int l_id);
-
 
 #endif // G_LAYER_H
 

@@ -34,14 +34,17 @@ typedef struct g_neuron_t {
      * @brief Validate page for this neuron index and bind the shared page.
      */
     bool (*Create)(struct g_neuron_t *self, g_page_t *page, int n_id);
+
     /**
      * @brief Reset neuron state (frees nothing).
      */
     void (*Destroy)(struct g_neuron_t *self);
+
     /**
      * @brief Compute z = W.x + b for this neuron.
      */
     void (*Step_Forward_Z)(struct g_neuron_t *self);
+
     /**
      * @brief Apply the activation: compute y and dy/dz for this neuron.
      */

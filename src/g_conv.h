@@ -113,12 +113,14 @@ typedef struct g_conv_t {
      * @return true on success; false if validation fails.
      */
     bool (*Create)(struct g_conv_t *self);
+
     /**
      * @brief Reset step state; releases no caller-owned buffers.
      *
      * @param[in,out] self  Layer to destroy. NULL is tolerated (no-op).
      */
     void (*Destroy)(struct g_conv_t *self);
+
     /**
      * @brief Randomize weights (He or Xavier, by activation) and set biases.
      *
@@ -128,6 +130,7 @@ typedef struct g_conv_t {
      * @param[in]     bias  Constant bias value.
      */
     void (*Init_Weights)(struct g_conv_t *self, float bias);
+
     /**
      * @brief Copy this convolution layer's weights and biases into @p dst.
      *
@@ -141,6 +144,7 @@ typedef struct g_conv_t {
      *         unsafe layer.
      */
     bool (*Get_Weights)(const struct g_conv_t *self, float *dst, int count);
+
     /**
      * @brief Replace this convolution layer's weights and biases in place.
      *
@@ -155,24 +159,28 @@ typedef struct g_conv_t {
      *         mismatch or non-finite source values.
      */
     bool (*Set_Weights)(struct g_conv_t *self, const float *src, int count);
+
     /**
      * @brief Run the convolution forward pass and activation.
      *
      * @param[in,out] self  Convolution layer to evaluate.
      */
     void (*Step_Forward)(struct g_conv_t *self);
+
     /**
      * @brief Propagate the output gradient into the input gradient buffer.
      *
      * @param[in,out] self  Convolution layer whose error is propagated.
      */
     void (*Step_Errors)(struct g_conv_t *self);
+
     /**
      * @brief Adjust the learning rate from the gradient magnitude heuristic.
      *
      * @param[in,out] self  Convolution layer to adjust.
      */
     void (*Step_Adjust)(struct g_conv_t *self);
+
     /**
      * @brief Apply the SGD (or momentum SGD) weight and bias updates.
      *

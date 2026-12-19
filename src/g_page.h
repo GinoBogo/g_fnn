@@ -127,8 +127,8 @@ typedef struct g_page_t {
     // momentum / scheduling
     f_matrix_t velocity; ///< Caller-owned momentum buffer, same shape as w; required when momentum > 0, zeroed by Create (may be NULL for
                          ///< momentum 0 / plain SGD).
-    float momentum;      ///< Momentum coefficient in [0, 1).
-    float lr_base;       ///< Base learning rate for scheduling; 0 disables the schedule.
+    float      momentum; ///< Momentum coefficient in [0, 1).
+    float      lr_base;  ///< Base learning rate for scheduling; 0 disables the schedule.
 
     // activation function
     g_act_func_type_t af_type; ///< Activation function identifier.

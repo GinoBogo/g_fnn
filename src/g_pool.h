@@ -73,30 +73,35 @@ typedef struct g_pool_t {
      * @return true on success; false if validation fails.
      */
     bool (*Create)(struct g_pool_t *self);
+
     /**
      * @brief Reset step state; releases no caller-owned buffers.
      *
      * @param[in,out] self  Layer to destroy. NULL is tolerated (no-op).
      */
     void (*Destroy)(struct g_pool_t *self);
+
     /**
      * @brief Run the max-pooling forward pass.
      *
      * @param[in,out] self  Pooling layer to evaluate.
      */
     void (*Step_Forward)(struct g_pool_t *self);
+
     /**
      * @brief Scatter the output gradient into the input gradient via argmax.
      *
      * @param[in,out] self  Pooling layer whose error is propagated.
      */
     void (*Step_Errors)(struct g_pool_t *self);
+
     /**
      * @brief No-op learning-rate adjustment (pooling has no weights).
      *
      * @param[in,out] self  Pooling layer (unused).
      */
     void (*Step_Adjust)(struct g_pool_t *self);
+
     /**
      * @brief Clear the pooling layer's step state (no weights to update).
      *

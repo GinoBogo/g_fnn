@@ -87,6 +87,7 @@ typedef struct g_mlp_t {
      * or frees. Re-Create requires re-configuring resources.
      */
     bool (*Create)(struct g_mlp_t *self, g_pages_t *pages);
+
     /**
      * @brief Destroy all layers without freeing caller-owned buffers.
      *
@@ -94,14 +95,17 @@ typedef struct g_mlp_t {
      * remains the owner of the layer/neuron arrays and page velocities.
      */
     void (*Destroy)(struct g_mlp_t *self);
+
     /**
      * @brief Randomize all weights (legacy time(NULL) seeding).
      */
     void (*Init_Weights)(struct g_mlp_t *self, float bias);
+
     /**
      * @brief Randomize all weights with an explicit seed (reproducible).
      */
     void (*Init_Weights_Seeded)(struct g_mlp_t *self, float bias, uint32_t seed);
+
     /**
      * @brief Copy all network weights into @p dst.
      *
@@ -116,6 +120,7 @@ typedef struct g_mlp_t {
      *         unsafe network.
      */
     bool (*Get_Weights)(const struct g_mlp_t *self, float *dst, int count);
+
     /**
      * @brief Replace all network weights in place.
      *
@@ -132,6 +137,7 @@ typedef struct g_mlp_t {
      *         mismatch or non-finite source values.
      */
     bool (*Set_Weights)(struct g_mlp_t *self, const float *src, int count);
+
     /**
      * @brief Copy one layer's weights into @p dst.
      *
@@ -144,6 +150,7 @@ typedef struct g_mlp_t {
      *         or unsafe network/layer.
      */
     bool (*Get_Layer_Weights)(const struct g_mlp_t *self, int layer_idx, float *dst, int count);
+
     /**
      * @brief Replace one layer's weights in place.
      *
@@ -160,10 +167,12 @@ typedef struct g_mlp_t {
      *         size mismatch or non-finite source values.
      */
     bool (*Set_Layer_Weights)(struct g_mlp_t *self, int layer_idx, const float *src, int count);
+
     /**
      * @brief Forward pass over all layers, in order.
      */
     void (*Step_Forward)(struct g_mlp_t *self);
+
     /**
      * @brief Seed the output error gradient and propagate it backwards.
      *
@@ -173,6 +182,7 @@ typedef struct g_mlp_t {
      * otherwise.
      */
     void (*Step_Errors)(struct g_mlp_t *self, f_vector_t *actual_outputs);
+
     /**
      * @brief Adjust every layer's learning rate, in order.
      *
@@ -180,6 +190,7 @@ typedef struct g_mlp_t {
      * other pages' lr unchanged before the per-layer heuristic.
      */
     void (*Step_Adjust)(struct g_mlp_t *self);
+
     /**
      * @brief Apply every layer's SGD update, in reverse order.
      */
@@ -229,7 +240,6 @@ extern void g_mlp_vtable(g_mlp_t *self);
  *         checked separately during creation (g_layer_page_check).
  */
 extern bool g_mlp_pages_check(const g_pages_t *pages);
-
 
 #endif // G_MLP_H
 

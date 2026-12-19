@@ -95,18 +95,22 @@ typedef struct g_cnn_t {
      * @brief Validate the stage/pages chain and create the dense head.
      */
     bool (*Create)(struct g_cnn_t *self, g_cnn_stage_t *stages, int stages_len, g_pages_t *pages);
+
     /**
      * @brief Destroy the dense head and reset the runner.
      */
     void (*Destroy)(struct g_cnn_t *self);
+
     /**
      * @brief Randomize weights (legacy time(NULL) seeding).
      */
     void (*Init_Weights)(struct g_cnn_t *self, float bias);
+
     /**
      * @brief Randomize weights with an explicit seed (reproducible).
      */
     void (*Init_Weights_Seeded)(struct g_cnn_t *self, float bias, uint32_t seed);
+
     /**
      * @brief Copy all CNN weights into @p dst.
      *
@@ -122,6 +126,7 @@ typedef struct g_cnn_t {
      *         unsafe runner/stages/dense head.
      */
     bool (*Get_Weights)(const struct g_cnn_t *self, float *dst, int count);
+
     /**
      * @brief Replace all CNN weights in place.
      *
@@ -138,14 +143,17 @@ typedef struct g_cnn_t {
      *         mismatch or non-finite source values.
      */
     bool (*Set_Weights)(struct g_cnn_t *self, const float *src, int count);
+
     /**
      * @brief Forward pass through every stage, then the dense head.
      */
     void (*Step_Forward)(struct g_cnn_t *self);
+
     /**
      * @brief Seed output MSE gradient, backprop the dense head, then stages.
      */
     void (*Step_Errors)(struct g_cnn_t *self, f_vector_t *actual_outputs);
+
     /**
      * @brief Adjust learning rates for all weighted layers.
      *
@@ -156,6 +164,7 @@ typedef struct g_cnn_t {
      * heuristic-only behavior.
      */
     void (*Step_Adjust)(struct g_cnn_t *self);
+
     /**
      * @brief Apply SGD updates to the dense head and every convolution stage.
      */

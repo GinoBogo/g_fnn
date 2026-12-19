@@ -793,6 +793,5 @@ bool g_conv_check(const g_conv_t *self) {
     return rvalue;
 }
 
-
 // -----------------------------------------------------------------------------
 // End of File
