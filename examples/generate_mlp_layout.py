@@ -159,9 +159,34 @@ extern g_layer_t   mlp_layers[{n_resources}];
 extern g_neurons_t mlp_neurons[{n_resources}];
 extern float       OUT_YT[{out_size}];
 
+/**
+ * @brief Build the page array describing all hidden/output pages.
+ *
+ * Each page binds inputs, weights, biases, gradients, velocities and
+ * activations for one layer.
+ *
+ * @return the (g_pages_t){{page, SIZEOF(page)}} array describing all pages.
+ */
 g_pages_t mlp_layout_to_pages(void);
-void      mlp_layout_configure(g_mlp_t *net);
-void      mlp_layout_apply_training_defaults(g_mlp_t *net);
+
+/**
+ * @brief Bind caller-owned resources to an MLP.
+ *
+ * Calls g_mlp_vtable() and points resources at mlp_layers/mlp_neurons. Call
+ * before Create(); re-call after Destroy() before re-Create.
+ *
+ * @param net pointer to the MLP to configure.
+ */
+void mlp_layout_configure(g_mlp_t *net);
+
+/**
+ * @brief Apply recommended runtime training defaults for this layout.
+ *
+ * Sets loss type, LR decay and LR multiplier. Call after mlp_layout_configure().
+ *
+ * @param net pointer to the MLP (may be NULL).
+ */
+void mlp_layout_apply_training_defaults(g_mlp_t *net);
 
 #ifdef __cplusplus
 }}
@@ -190,6 +215,14 @@ HEADER_C = """
 {data_arrays}
 g_page_t page[{n_pages}] = {{0}};
 
+/**
+ * @brief Build the page array describing all hidden/output pages.
+ *
+ * Each page binds inputs, weights, biases, gradients, velocities and
+ * activations for one layer.
+ *
+ * @return the (g_pages_t){{page, SIZEOF(page)}} array describing all pages.
+ */
 g_pages_t mlp_layout_to_pages(void) {{
 {neuron_init}
 {body}
@@ -198,10 +231,12 @@ g_pages_t mlp_layout_to_pages(void) {{
 }}
 
 /**
- * @brief Bind the layout's caller-owned resources to an MLP.
+ * @brief Bind caller-owned resources to an MLP.
  *
- * Calls g_mlp_vtable() and points resources at mlp_layers/mlp_neurons.
- * Call before Create(); re-call after Destroy() before re-Create().
+ * Calls g_mlp_vtable() and points resources at mlp_layers/mlp_neurons. Call
+ * before Create(); re-call after Destroy() before re-Create.
+ *
+ * @param net pointer to the MLP to configure.
  */
 void mlp_layout_configure(g_mlp_t *net) {{
     g_mlp_vtable(net);
@@ -213,16 +248,17 @@ void mlp_layout_configure(g_mlp_t *net) {{
 /**
  * @brief Apply recommended runtime training defaults for this layout.
  *
- * Sets loss/decay/multiplier. Call after mlp_layout_configure() and before or
- * after Create() (before training). Does not change weights or per-layer LR.
+ * Sets loss type, LR decay and LR multiplier. Call after mlp_layout_configure().
+ *
+ * @param net pointer to the MLP (may be NULL).
  */
 void mlp_layout_apply_training_defaults(g_mlp_t *net) {{
     if (net == NULL) {{
         return;
     }}
 
-    net->loss_type = MLP_LAYOUT_LOSS_TYPE;
-    net->lr_decay = MLP_LAYOUT_LR_DECAY;
+    net->loss_type     = MLP_LAYOUT_LOSS_TYPE;
+    net->lr_decay      = MLP_LAYOUT_LR_DECAY;
     net->lr_multiplier = MLP_LAYOUT_LR_MULTIPLIER;
 }}
 

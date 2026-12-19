@@ -195,8 +195,34 @@ typedef struct cnn_layout_t {{
     f_vector_t    target;
 }} cnn_layout_t;
 
+/**
+ * @brief Initialize the CNN layout bundle.
+ *
+ * Zero the struct, set conv/stage lengths, attach vtables, wire
+ * tensors/weights/gradients, create stages/pages/CNN, apply training defaults.
+ *
+ * @param layout pointer to the layout bundle to initialize.
+ * @return true on success, false if layout is NULL or creation fails.
+ */
 bool cnn_layout_init(cnn_layout_t *layout);
+
+/**
+ * @brief Destroy the CNN layout bundle.
+ *
+ * Release pages/CNN and each conv/pool stage, then zero the struct. Safe to
+ * call with NULL.
+ *
+ * @param layout pointer to the layout bundle to destroy (may be NULL).
+ */
 void cnn_layout_destroy(cnn_layout_t *layout);
+
+/**
+ * @brief Apply recommended runtime training defaults for the dense head.
+ *
+ * Sets loss type, LR decay and LR multiplier. Call after cnn_layout_init().
+ *
+ * @param layout pointer to the layout bundle (may be NULL).
+ */
 void cnn_layout_apply_training_defaults(cnn_layout_t *layout);
 
 #ifdef __cplusplus
@@ -857,6 +883,15 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
         [
             "// -----------------------------------------------------------------------------",
             "",
+            "/**",
+            " * @brief Initialize the CNN layout bundle.",
+            " *",
+            " * Zero the struct, set conv/stage lengths, attach vtables, wire",
+            " * tensors/weights/gradients, create stages/pages/CNN, apply training defaults.",
+            " *",
+            " * @param layout pointer to the layout bundle to initialize.",
+            " * @return true on success, false if layout is NULL or creation fails.",
+            " */",
             "bool cnn_layout_init(cnn_layout_t *layout) {",
             "    if (layout == NULL) {",
             "        return false;",
@@ -1063,6 +1098,14 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             "    return true;",
             "}",
             "",
+            "/**",
+            " * @brief Destroy the CNN layout bundle.",
+            " *",
+            " * Release pages/CNN and each conv/pool stage, then zero the struct. Safe to",
+            " * call with NULL.",
+            " *",
+            " * @param layout pointer to the layout bundle to destroy (may be NULL).",
+            " */",
             "void cnn_layout_destroy(cnn_layout_t *layout) {",
             "    if (layout == NULL) {",
             "        return;",
@@ -1091,14 +1134,16 @@ def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
             "/**",
             " * @brief Apply recommended runtime training defaults for the dense head.",
             " *",
-            " * Call after cnn_layout_init() if you want to override defaults in one place.",
+            " * Sets loss type, LR decay and LR multiplier. Call after cnn_layout_init().",
+            " *",
+            " * @param layout pointer to the layout bundle (may be NULL).",
             " */",
             "void cnn_layout_apply_training_defaults(cnn_layout_t *layout) {",
             "    if (layout == NULL) {",
             "        return;",
             "    }",
-            "    layout->cnn.dense.loss_type = CNN_LAYOUT_LOSS_TYPE;",
-            "    layout->cnn.dense.lr_decay = CNN_LAYOUT_LR_DECAY;",
+            "    layout->cnn.dense.loss_type     = CNN_LAYOUT_LOSS_TYPE;",
+            "    layout->cnn.dense.lr_decay      = CNN_LAYOUT_LR_DECAY;",
             "    layout->cnn.dense.lr_multiplier = CNN_LAYOUT_LR_MULTIPLIER;",
             "}",
             "",
