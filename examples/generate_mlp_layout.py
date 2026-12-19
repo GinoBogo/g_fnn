@@ -194,6 +194,17 @@ def _ask_choice(prompt, choices, default):
         print(f"Please choose one of: {choices_str}.")
 
 
+def _ask_activation(prompt, default):
+    default = default.upper()
+    while True:
+        raw = input(f"{prompt} [{default}]: ").strip().upper()
+        if not raw:
+            return default
+        if raw in ACTIVATION_FUNCTIONS:
+            return raw
+        print(f"Please choose one of: {', '.join(ACTIVATION_FUNCTIONS)}")
+
+
 def prompt_easy():
     print("\nEasy setup (recommended for beginners)")
     print("Answer a few questions and I will propose a suitable MLP layout.\n")
@@ -203,21 +214,30 @@ def prompt_easy():
         "How many outputs? (classes for classification, values for regression)",
         min_value=1,
     )
-    complexity = _ask_choice("Network size", ["small", "medium"], "small")
+    n_hidden = _ask_int("How many hidden layers?", min_value=0, default=1)
 
-    if complexity == "small":
-        hidden = [max(4, min(32, n_inputs * 2))]
-    else:
-        h1 = max(8, min(64, n_inputs * 2))
-        h2 = max(4, min(32, (h1 + n_outputs) // 2))
-        hidden = [h1, h2]
+    hidden = []
+    for i in range(n_hidden):
+        if i == 0:
+            h = max(4, min(32, n_inputs * 2)) if n_hidden == 1 else max(8, min(64, n_inputs * 2))
+        else:
+            prev = hidden[-1]
+            h = max(4, min(32, (prev + n_outputs) // 2))
+        hidden.append(h)
 
     layers = [n_inputs] + hidden + [n_outputs]
-    activations = [HIDDEN_DEFAULT for _ in hidden]
+
+    print("\nChoose activation functions (press Enter to accept the suggested default):")
+    print(f"  available: {', '.join(ACTIVATION_FUNCTIONS)}")
+    activations = []
+    for i in range(n_hidden):
+        activations.append(_ask_activation(f"Activation for hidden layer {i + 1}", HIDDEN_DEFAULT))
+
     if task == "classification":
-        activations.append(CLASS_OUTPUT_DEFAULT if n_outputs > 1 else "SIGMOID")
+        output_default = CLASS_OUTPUT_DEFAULT if n_outputs > 1 else "SIGMOID"
     else:
-        activations.append(REG_OUTPUT_DEFAULT)
+        output_default = REG_OUTPUT_DEFAULT
+    activations.append(_ask_activation(f"Activation for output layer ({n_outputs} outputs)", output_default))
 
     learning_rates = [0.01 for _ in activations]
     momentums = [0.0 for _ in activations]
