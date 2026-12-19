@@ -228,6 +228,10 @@ Simple, beginner-friendly docs for each module:
 - [`g_page`](docs/g_page.md) — shared data containers and settings
 - [`g_random`](docs/g_random.md) — random number helper (seeding/reproducibility)
 
+## Training parameters
+
+- [`Training parameters`](docs/training_parameters.md) — simple guide to learning-rate, momentum, loss, and init settings
+
 ## Basic usage flow
 
 1. **Bind** — call the module's `*_vtable()` function once to bind its function
