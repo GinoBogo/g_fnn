@@ -18,25 +18,29 @@
 
 /**
  * @par Contract
- * - Call g_mlp_vtable() exactly once per object (or again after Destroy),
- *   before Create/Destroy. Re-linking a live network is unsupported.
- * - The layer array, per-layer neuron arrays and momentum velocity are
- *   caller-owned. Configure self->resources (after g_mlp_vtable) and the pages
- *   before Create(); the MLP never allocates or frees them. momentum > 0 on a
- *   page requires a matching caller-owned velocity (see g_layer_page_check).
- * - Re-Create requires re-configuring self->resources; Destroy clears the
- *   bound views but not the caller's buffers.
- * - Training steps must run in order per sample:
- *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
- *   (enforced per layer and at network level; out-of-order calls are no-ops).
- * - LOSS_CROSS_ENTROPY requires a SOFTMAX output layer; Step_Errors is a
- *   no-op otherwise.
- * - Prefer Init_Weights_Seeded() for reproducible initialization.
- *   Init_Weights() keeps the legacy behavior of seeding from time(NULL):
- *   calls within the same second produce identical weights.
- * - Hot weight updates use Get_Weights()/Set_Weights() and
- *   Get_Layer_Weights()/Set_Layer_Weights(); setters require a sample
- *   boundary and apply all-or-nothing validated in-place copies.
+ * - Lifecycle: call g_mlp_vtable() once per object before Create/Destroy (or
+ *   again after Destroy). Re-linking a live network is unsupported.
+ *
+ * - Ownership: layer array, per-layer neuron arrays, and momentum velocity are
+ *   caller-owned. Configure self->resources (after g_mlp_vtable()) and pages
+ *   before Create(). MLP never allocates/frees them. momentum > 0 on a page
+ *   requires a matching caller-owned velocity (see g_layer_page_check()).
+ *
+ * - Re-Create/Destroy: re-Create requires re-configuring self->resources.
+ *   Destroy() clears bound views but not caller-owned buffers.
+ *
+ * - Step order (per sample): Step_Forward -> Step_Errors -> Step_Adjust ->
+ *   Step_Backward (enforced per layer and network). Out-of-order calls are no-ops.
+ *
+ * - Loss: LOSS_CROSS_ENTROPY requires a SOFTMAX output layer; otherwise
+ *   Step_Errors() is a no-op.
+ *
+ * - Initialization: prefer Init_Weights_Seeded() for reproducibility.
+ *   Init_Weights() uses legacy time(NULL) seeding (same-second calls can match).
+ *
+ * - Hot weights: Get_Weights()/Set_Weights() and
+ *   Get_Layer_Weights()/Set_Layer_Weights(). Setters require a sample boundary
+ *   and perform all-or-nothing validated in-place copies.
  */
 
 // -----------------------------------------------------------------------------

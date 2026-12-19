@@ -20,27 +20,30 @@
 
 /**
  * @par Contract
- * - Call g_cnn_vtable() exactly once before Create/Destroy (or again after
- *   Destroy). Stage objects are caller-owned and must already be created
- *   (safe) before g_cnn.Create.
- * - The dense head is an ordinary g_mlp_t over @p pages (at least two
- *   chained pages). Its first page's x buffer must alias the last stage's flat
- *   output y buffer (same pointer, same element count c*h*w). The dense
- *   layers/neurons/velocity are caller-owned and supplied through
- *   dense_resources (see g_mlp_resources_t); g_cnn never allocates or frees
- *   them. Configure dense_resources after g_cnn_vtable() and before Create.
- * - Forward buffers chain zero-copy: stage[k].x aliases stage[k-1].y.
- * - Gradient buffers chain in reverse: stage[k].de_dy aliases
- *   stage[k+1].de_dx for k = 0..n_stages-2. Stage 0 de_dx may be NULL; the
- *   last stage de_dy must be non-NULL.
- * - Training steps must run in order per sample:
- *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
- *   Out-of-order calls are no-ops (tracked by the _*_done flags below).
- * - Init_Weights_Seeded initializes the dense head first (which seeds the
- *   global generator), then each convolution stage in order, so a given
- *   seed/layout always produces the same initialization.
- * - Hot weight updates use Get_Weights()/Set_Weights(); set is accepted only
- *   at a sample boundary and validates size and finite values.
+ * - Lifecycle: call g_cnn_vtable() once before Create/Destroy (or again after
+ *   Destroy). Stage objects are caller-owned and must be created (safe) before
+ *   g_cnn.Create().
+ *
+ * - Dense head: ordinary g_mlp_t over @p pages (>= 2 chained). First dense page
+ *   x must alias the last stage flat y (same pointer, same element count c*h*w).
+ *   Layers/neurons/velocity are caller-owned via dense_resources (see
+ *   g_mlp_resources_t); configure dense_resources after g_cnn_vtable() and before
+ *   Create(). CNN never allocates/frees them.
+ *
+ * - Forward chain (zero-copy): stage[k].x aliases stage[k-1].y.
+ *
+ * - Backward chain (reverse): stage[k].de_dy aliases stage[k+1].de_dx for
+ *   k = 0..n_stages-2. stage[0].de_dx may be NULL; last stage de_dy must be
+ *   non-NULL.
+ *
+ * - Step order (per sample): Step_Forward -> Step_Errors -> Step_Adjust ->
+ *   Step_Backward. Out-of-order calls are no-ops (tracked by _*_done flags).
+ *
+ * - Init_Weights_Seeded(): initializes dense head first (seeds global RNG), then
+ *   convolution stages in order; same seed/layout => same initialization.
+ *
+ * - Hot weights: Get_Weights()/Set_Weights(). Set_Weights() is sample-boundary
+ *   only and validates count + finite values before copy.
  */
 
 // -----------------------------------------------------------------------------

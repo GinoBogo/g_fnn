@@ -17,32 +17,39 @@
 
 /**
  * @par Contract
- * - Call g_layer_vtable() exactly once per object (or again after Destroy),
- *   before Create/Destroy. Re-linking a live layer is unsupported.
- * - The neuron array and the page velocity are caller-owned: Create binds the
- *   neurons supplied in self->neurons (one per page->y.len) and zeroes a
- *   present page->velocity, but never allocates or frees either. Configure
- *   self->neurons and page->velocity before Create.
- * - The library performs no allocation or freeing. A failed Create returns
- *   false, resets the layer to unsafe, and keeps the caller-owned neuron array
- *   bound for a retry; it does not free caller memory.
- * - Re-Create on a safe layer is unsupported: call Destroy first, then reconfigure
- *   neurons/velocity and Create again.
- * - momentum > 0 requires a non-NULL velocity with the same w shape; momentum
- *   == 0 allows NULL velocity (plain SGD) or a present, validated velocity.
- * - Page buffers are caller-owned: they must outlive the layer/network and
- *   must not be resized or re-aliased after Create (contents of x/y may
- *   change per sample).
- * - Training steps must run in order per sample:
- *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
- *   Out-of-order calls are no-ops (tracked by the _*_done flags below).
- * - For SOFTMAX pages, page->af_args is layer-owned scratch:
- *     af_args.ptr[0] = sum of exp(z - max), af_args.ptr[1] = max(z), len >= 2.
- *   The forward pass writes only ptr[0]/ptr[1] and preserves the caller's len.
- * - The bias of neuron j is the last column of its weight row: W[j][fan_in].
- * - Hot weight updates use Get_Weights()/Set_Weights(); set is accepted only
- *   at a sample boundary, validates size and finite values, and clears the
- *   momentum velocity buffer on success.
+ * - Lifecycle: call g_layer_vtable() once per object before Create/Destroy (or
+ *   again after Destroy). Re-linking a live layer is unsupported.
+ *
+ * - Ownership/binding: neuron array and page velocity are caller-owned.
+ *   Create() binds self->neurons (one per page->y.len) and zeroes a present
+ *   page->velocity; it never allocates/frees. Configure self->neurons and
+ *   page->velocity before Create().
+ *
+ * - Create failure: no allocation/free. On failure Create() returns false,
+ *   resets layer to unsafe, and keeps the caller-owned neuron array bound for
+ *   retry; it does not free caller memory.
+ *
+ * - Re-Create: unsupported on a safe layer. Destroy() first, then reconfigure
+ *   neurons/velocity and Create() again.
+ *
+ * - Momentum: momentum > 0 requires non-NULL velocity with same w shape.
+ *   momentum == 0 allows NULL velocity (plain SGD) or a present, validated
+ *   velocity.
+ *
+ * - Buffers: page buffers are caller-owned; must outlive layer/network and must
+ *   not be resized/re-aliased after Create() (x/y contents may change per sample).
+ *
+ * - Step order (per sample): Step_Forward -> Step_Errors -> Step_Adjust ->
+ *   Step_Backward. Out-of-order calls are no-ops (tracked by _*_done flags).
+ *
+ * - SOFTMAX scratch: page->af_args is layer-owned scratch
+ *   (af_args.ptr[0] = sum(exp(z-max)), af_args.ptr[1] = max(z), len >= 2).
+ *   Forward writes only ptr[0]/ptr[1] and preserves caller's len.
+ *
+ * - Layout: bias of neuron j is the last weight-row column W[j][fan_in].
+ *
+ * - Hot weights: Get_Weights()/Set_Weights(). Set_Weights() is sample-boundary
+ *   only, validates count + finite values, and clears momentum velocity on success.
  */
 
 // -----------------------------------------------------------------------------

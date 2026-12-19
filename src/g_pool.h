@@ -16,20 +16,21 @@
 
 /**
  * @par Contract
- * - Call g_pool_vtable() exactly once per object (or again after Destroy),
- *   before Create/Destroy. Configure the layer fields and buffers, then call
- *   Create().
- * - Buffers are caller-owned: they must outlive the layer and must not be
- *   resized or re-aliased after Create. de_dx is optional; when its ptr is
- *   NULL the input-gradient computation is skipped.
- * - Tensor layout is planar CHW: element (c, y, x) lives at
- *   ptr[(c * h + y) * w + x].
- * - Max pooling only, without padding. Ties resolve to the first element in
- *   row-major window order. argmax stores flattened input indices.
- * - Training steps must run in order per sample:
- *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
- *   Step_Adjust and Step_Backward are no-ops (no learnable parameters); they
- *   only clear the step state in Step_Backward.
+ * - Lifecycle: call g_pool_vtable() once per object before Create/Destroy (or
+ *   again after Destroy). Configure fields/buffers, then call Create().
+ *
+ * - Buffers: caller-owned; must outlive the layer and must not be resized or
+ *   re-aliased after Create(). de_dx is optional (NULL ptr skips input-gradient
+ *   computation).
+ *
+ * - Layout (planar CHW): element (c, y, x) is at ptr[(c * h + y) * w + x].
+ *
+ * - Pooling: max-pool only, no padding. Ties pick the first element in row-major
+ *   window order. argmax stores flattened input indices.
+ *
+ * - Step order (per sample): Step_Forward -> Step_Errors -> Step_Adjust ->
+ *   Step_Backward. Step_Adjust/Step_Backward are no-ops (no learnable params);
+ *   Step_Backward only clears step state.
  */
 
 // -----------------------------------------------------------------------------

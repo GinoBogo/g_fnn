@@ -16,32 +16,35 @@
 
 /**
  * @par Contract
- * - Call g_conv_vtable() exactly once per object (or again after Destroy),
- *   before Create/Destroy. Configure the layer fields and buffers, then call
- *   Create().
- * - Buffers are caller-owned: they must outlive the layer and must not be
- *   resized or re-aliased after Create. de_dx is optional; when its ptr is
- *   NULL the input-gradient computation is skipped.
- * - Tensor layout is planar CHW: element (c, y, x) lives at
- *   ptr[(c * h + y) * w + x].
- * - Weight layout is W[o][i][ky][kx] flattened as
- *   ((o * in_c + i) * kh + ky) * kw + kx; bias B[o] has out_c entries.
- * - Training steps must run in order per sample:
- *     Step_Forward -> Step_Errors -> Step_Adjust -> Step_Backward
- *   Out-of-order calls are no-ops (tracked by the _*_done flags below).
- * - Allowed activations are elementwise only: LINEAR, TANH, RELU, LEAKY_RELU,
- *   SWISH, ELU, SOFTPLUS, GELU, HARD_SWISH and SIGMOID. PRELU and SOFTMAX are
- *   rejected by Create. LEAKY_RELU/ELU require af_args.ptr != NULL and
- *   af_args.len >= 1.
- * - Hot weight updates use Get_Weights()/Set_Weights(); set is accepted only
- *   at a sample boundary and validates size and finite values.
- * - Momentum is optional: set @c velocity.ptr to a caller-owned buffer of
- *   @c w.len floats and @c momentum in [0, 1). With a NULL @c velocity the
- *   update falls back to plain SGD. Bias updates use plain SGD.
- * - When @c lr_base > 0, g_cnn Step_Adjust applies the
- *   @c lr_base * @c lr_multiplier schedule before the local heuristic and then
- *   decays @c lr_multiplier by @c lr_decay. With @c lr_base == 0 the schedule
- *   is disabled and @c lr is driven by the local heuristic only.
+ * - Lifecycle: call g_conv_vtable() once per object before Create/Destroy (or
+ *   again after Destroy). Configure fields/buffers, then call Create().
+ *
+ * - Buffers: caller-owned; must outlive the layer and must not be resized or
+ *   re-aliased after Create(). de_dx is optional (NULL ptr skips input-gradient
+ *   computation).
+ *
+ * - Layout (planar CHW): element (c, y, x) is at ptr[(c * h + y) * w + x].
+ *
+ * - Parameters: W[o][i][ky][kx] flattened as ((o * in_c + i) * kh + ky) * kw + kx;
+ *   bias B[o] has out_c entries.
+ *
+ * - Step order (per sample): Step_Forward -> Step_Errors -> Step_Adjust ->
+ *   Step_Backward. Out-of-order calls are no-ops (tracked by _*_done flags).
+ *
+ * - Activations: elementwise only (LINEAR, TANH, RELU, LEAKY_RELU, SWISH, ELU,
+ *   SOFTPLUS, GELU, HARD_SWISH, SIGMOID). PRELU/SOFTMAX rejected by Create().
+ *   LEAKY_RELU/ELU require af_args.ptr != NULL and af_args.len >= 1.
+ *
+ * - Hot weights: Get_Weights()/Set_Weights(). Set_Weights() is sample-boundary
+ *   only and validates count + finite values before copy.
+ *
+ * - Momentum: optional velocity.ptr is a caller-owned buffer of w.len floats;
+ *   momentum must be in [0, 1). NULL velocity => plain SGD. Bias updates are
+ *   always plain SGD.
+ *
+ * - LR schedule: if lr_base > 0, g_cnn Step_Adjust applies lr_base * lr_multiplier
+ *   before the local heuristic, then decays lr_multiplier by lr_decay. If
+ *   lr_base == 0, schedule is disabled and lr is heuristic-only.
  */
 
 // -----------------------------------------------------------------------------
