@@ -956,6 +956,8 @@ if TEXTUAL_AVAILABLE:
             Binding("ctrl+g", "generate", "Generate files", priority=True),
             Binding("ctrl+r", "suggest", "Suggest sizes", priority=True),
             Binding("ctrl+q", "quit", "Quit"),
+            Binding("ctrl+x", "forced_quit_x", "Quit", show=False, priority=True),
+            Binding("ctrl+c", "forced_quit_c", "Quit", show=False, priority=True),
         ]
 
         CSS = """
@@ -1012,6 +1014,7 @@ if TEXTUAL_AVAILABLE:
             ]
             self.last_messages = []
             self.last_outdir = output_dir
+            self.exit_message = None
             self.has_clang_format = clang_format_available()
             self._preview_timer = None
 
@@ -1314,6 +1317,16 @@ if TEXTUAL_AVAILABLE:
             if quit_requested:
                 self.exit()
 
+        def _forced_quit(self, key):
+            self.exit_message = f"MLP Layout Generator: forced close ({key})."
+            self.exit()
+
+        def action_forced_quit_c(self):
+            self._forced_quit("Ctrl+C")
+
+        def action_forced_quit_x(self):
+            self._forced_quit("Ctrl+X")
+
         # ---- validation and preview -------------------------------------------
 
         def collect(self):
@@ -1486,6 +1499,8 @@ def run_tui(args):
         print("\nNext steps (C):")
         for line in NEXT_STEPS_C:
             print(line)
+    if app.exit_message:
+        print(app.exit_message)
 
 
 def tui_available():
@@ -1668,4 +1683,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nMLP Layout Generator: forced close (Ctrl+C).", file=sys.stderr)
+        sys.exit(130)
+    except EOFError:
+        print("\nMLP Layout Generator: input closed; cancelled.", file=sys.stderr)
+        sys.exit(130)
