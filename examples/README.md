@@ -12,8 +12,8 @@ Shared utilities:
 | Path | Description |
 |---|---|
 | `data_reader.{c,h}`, `data_writer.{c,h}` | Float vector/matrix text IO. Reader skips `#` comment lines; writer emits `#` remark lines and `%14.6e` comma-separated values. |
-| `generate_mlp_layout.py` | Generates `mlp_layout.h/.c`: static buffers plus page wiring for a feed-forward network. Interactive prompts, or `--layers/--activations/--learning-rates/--output-dir`. |
-| `generate_cnn_layout.py` | Generates `cnn_layout.h/.c`: static buffers, Conv2D/MaxPool2D stage wiring, dense pages and `cnn_layout_init/destroy` for the fixed `g_mlp_cnn_shapes` topology (`--output-dir`). |
+| `generate_mlp_layout.py` | Generates `mlp_layout.h/.c` for a feed-forward network (buffers + page wiring). Beginner-friendly interactive wizard (task/size/complexity) or manual/CLI (`--layers/--activations/--learning-rates/--momentums/--loss/...`); also emits `mlp_layout_apply_training_defaults()`. |
+| `generate_cnn_layout.py` | Generates `cnn_layout.h/.c` for a CNN (conv/pool stages + dense head). `--preset shapes` reproduces the shapes example; `--wizard` proposes a safe topology; also emits training defaults (`cnn_layout_apply_training_defaults()`). |
 | `copy_file_lines.py` | Copy the first *N* lines of a file (`-i/-o/-n`). |
 | `split_file_lines.py` | Split a file into its first *N* lines and the remainder (`-i/-o1/-o2/-n`). |
 

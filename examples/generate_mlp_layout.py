@@ -26,6 +26,11 @@ HEADER_H = """
 
 #define SIZEOF(x) ((int)(sizeof(x) / sizeof(x[0])))
 
+/* Recommended runtime training defaults (can be changed in your app). */
+#define MLP_LAYOUT_LOSS_TYPE {loss_type}
+#define MLP_LAYOUT_LR_DECAY {lr_decay}f
+#define MLP_LAYOUT_LR_MULTIPLIER {lr_multiplier}f
+
 #ifdef __cplusplus
 extern "C" {{
 #endif
@@ -37,6 +42,7 @@ extern float       OUT_YT[{out_size}];
 
 g_pages_t mlp_layout_to_pages(void);
 void      mlp_layout_configure(g_mlp_t *net);
+void      mlp_layout_apply_training_defaults(g_mlp_t *net);
 
 #ifdef __cplusplus
 }}
@@ -82,6 +88,22 @@ void mlp_layout_configure(g_mlp_t *net) {{
     net->resources.layers_len = SIZEOF(mlp_layers);
 }}
 
+/**
+ * @brief Apply recommended runtime training defaults for this layout.
+ *
+ * Sets loss/decay/multiplier. Call after mlp_layout_configure() and before or
+ * after Create() (before training). Does not change weights or per-layer LR.
+ */
+void mlp_layout_apply_training_defaults(g_mlp_t *net) {{
+    if (net == NULL) {{
+        return;
+    }}
+
+    net->loss_type = MLP_LAYOUT_LOSS_TYPE;
+    net->lr_decay = MLP_LAYOUT_LR_DECAY;
+    net->lr_multiplier = MLP_LAYOUT_LR_MULTIPLIER;
+}}
+
 // -----------------------------------------------------------------------------
 // End of File
 """
@@ -101,6 +123,11 @@ ACTIVATION_FUNCTIONS = [
     "SOFTMAX",
 ]
 
+# Activations that are good defaults for beginners.
+HIDDEN_DEFAULT = "LEAKY_RELU"
+CLASS_OUTPUT_DEFAULT = "SOFTMAX"
+REG_OUTPUT_DEFAULT = "LINEAR"
+
 AF_ARGS_INIT = {
     "LINEAR": ("{0.0f}", 1),
     "TANH": ("{0.0f}", 1),
@@ -117,50 +144,132 @@ AF_ARGS_INIT = {
 }
 
 
-def prompt_layers():
+def _ask_int(prompt, min_value=1, default=None):
     while True:
+        suffix = f" [{default}]" if default is not None else ""
+        raw = input(f"{prompt}{suffix}: ").strip()
+        if not raw and default is not None:
+            return default
         try:
-            n_layers = int(input("How many layers (including input and output)? "))
-            if n_layers < 2:
-                print("Must be at least 2 (input and output).")
-                continue
-            break
+            value = int(raw)
         except ValueError:
-            print("Please enter a valid integer.")
+            print("Please enter a whole number.")
+            continue
+        if value < min_value:
+            print(f"Please enter a value >= {min_value}.")
+            continue
+        return value
+
+
+def _ask_float(prompt, default, min_value=None, max_exclusive=None):
+    while True:
+        raw = input(f"{prompt} [{default}]: ").strip()
+        if not raw:
+            value = float(default)
+        else:
+            try:
+                value = float(raw)
+            except ValueError:
+                print("Please enter a number.")
+                continue
+        if min_value is not None and value < min_value:
+            print(f"Please enter a value >= {min_value}.")
+            continue
+        if max_exclusive is not None and value >= max_exclusive:
+            print(f"Please enter a value < {max_exclusive}.")
+            continue
+        return value
+
+
+def _ask_choice(prompt, choices, default):
+    choices_str = "/".join(choices)
+    while True:
+        raw = input(f"{prompt} ({choices_str}) [{default}]: ").strip().lower()
+        if not raw:
+            return default
+        if raw in choices:
+            return raw
+        print(f"Please choose one of: {choices_str}.")
+
+
+def prompt_easy():
+    print("\nEasy setup (recommended for beginners)")
+    print("Answer a few questions and I will propose a suitable MLP layout.\n")
+    task = _ask_choice("What is your task?", ["classification", "regression"], "classification")
+    n_inputs = _ask_int("How many input values (features) per sample?", min_value=1)
+    n_outputs = _ask_int(
+        "How many outputs? (classes for classification, values for regression)",
+        min_value=1,
+    )
+    complexity = _ask_choice("Network size", ["small", "medium"], "small")
+
+    if complexity == "small":
+        hidden = [max(4, min(32, n_inputs * 2))]
+    else:
+        h1 = max(8, min(64, n_inputs * 2))
+        h2 = max(4, min(32, (h1 + n_outputs) // 2))
+        hidden = [h1, h2]
+
+    layers = [n_inputs] + hidden + [n_outputs]
+    activations = [HIDDEN_DEFAULT for _ in hidden]
+    if task == "classification":
+        activations.append(CLASS_OUTPUT_DEFAULT if n_outputs > 1 else "SIGMOID")
+    else:
+        activations.append(REG_OUTPUT_DEFAULT)
+
+    learning_rates = [0.01 for _ in activations]
+    momentums = [0.0 for _ in activations]
+
+    print("\nProposed layout:")
+    print(f"  layers:      {','.join(str(x) for x in layers)}")
+    print(f"  activations: {','.join(activations)}")
+    print(f"  learning:    {','.join(str(x) for x in learning_rates)}")
+    print(f"  momentum:    {','.join(str(x) for x in momentums)}")
+    if task == "classification" and n_outputs > 1:
+        print("  note: SOFTMAX output + CROSS_ENTROPY loss is recommended.")
+    else:
+        print("  note: MSE loss is recommended for this setup.")
+
+    if _ask_choice("Use this proposal?", ["y", "n"], "y") == "y":
+        return layers, activations, learning_rates, momentums, task
+
+    print("\nSwitching to manual setup.\n")
+    layers = prompt_layers()
+    activations = prompt_activations(len(layers) - 1, task=task)
+    learning_rates = prompt_learning_rates(len(layers) - 1)
+    momentums = prompt_momentums(len(layers) - 1)
+    return layers, activations, learning_rates, momentums, task
+
+
+def prompt_layers():
+    n_layers = _ask_int("How many layers total (including input and output)?", min_value=2)
     layers = []
     for i in range(n_layers):
-        while True:
-            try:
-                n = int(
-                    input(
-                        f"Number of neurons in layer {i} ({'input' if i == 0 else 'output' if i == n_layers - 1 else 'hidden'}): "
-                    )
-                )
-                if n < 1:
-                    print("Must be at least 1.")
-                    continue
-                layers.append(n)
-                break
-            except ValueError:
-                print("Please enter a valid integer.")
+        if i == 0:
+            kind = "input"
+        elif i == n_layers - 1:
+            kind = "output"
+        else:
+            kind = "hidden"
+        layers.append(_ask_int(f"Number of neurons in layer {i} ({kind})", min_value=1))
     return layers
 
 
-def prompt_activations(n_hidden_output):
+def prompt_activations(n_hidden_output, task="classification"):
     print("\nAvailable activation functions:")
     for idx, name in enumerate(ACTIVATION_FUNCTIONS):
         print(f"  {idx}: {name}")
     activations = []
     for i in range(n_hidden_output):
-        # Default: LEAKY_RELU for hidden, SIGMOID for output
         if i < n_hidden_output - 1:
-            default_idx = ACTIVATION_FUNCTIONS.index("LEAKY_RELU")
+            default_idx = ACTIVATION_FUNCTIONS.index(HIDDEN_DEFAULT)
+            label = f"hidden layer {i + 1}"
         else:
-            default_idx = ACTIVATION_FUNCTIONS.index("SIGMOID")
+            default_name = CLASS_OUTPUT_DEFAULT if task == "classification" else REG_OUTPUT_DEFAULT
+            default_idx = ACTIVATION_FUNCTIONS.index(default_name)
+            label = f"output layer {i + 1}"
         while True:
-            inp = input(
-                f"Select activation for layer {i + 1} [{default_idx}]: "
-            ).strip()
+            inp = input(f"Select activation for {label} [{default_idx}={ACTIVATION_FUNCTIONS[default_idx]}]: ").strip()
             if not inp:
                 idx = default_idx
             else:
@@ -172,27 +281,26 @@ def prompt_activations(n_hidden_output):
             if 0 <= idx < len(ACTIVATION_FUNCTIONS):
                 activations.append(ACTIVATION_FUNCTIONS[idx])
                 break
-            else:
-                print("Please enter a valid index from the list.")
+            print("Please enter a valid index from the list.")
     return activations
 
 
 def prompt_learning_rates(n_hidden_output):
     learning_rates = []
     for i in range(n_hidden_output):
-        while True:
-            lr = input(f"Learning rate for layer {i + 1} (default 0.01): ").strip()
-            if not lr:
-                lr = "0.01"
-            try:
-                learning_rates.append(float(lr))
-                break
-            except ValueError:
-                print("Please enter a valid number.")
+        learning_rates.append(_ask_float(f"Learning rate for layer {i + 1}", default=0.01, min_value=0.0))
     return learning_rates
 
 
-def generate_data_arrays(layers, activations, learning_rates):
+def prompt_momentums(n_hidden_output):
+    momentums = []
+    print("Momentum helps smooth learning (0 = off, common 0.8-0.9).")
+    for i in range(n_hidden_output):
+        momentums.append(_ask_float(f"Momentum for layer {i + 1}", default=0.0, min_value=0.0, max_exclusive=1.0))
+    return momentums
+
+
+def generate_data_arrays(layers, activations, learning_rates, momentums):
     n_layers = len(layers)
     lines = []
     for i in range(n_layers):
@@ -204,6 +312,7 @@ def generate_data_arrays(layers, activations, learning_rates):
         else:
             act = activations[i - 1]
             lr = learning_rates[i - 1]
+            mom = momentums[i - 1]
             if act == "PRELU":
                 # PRELU needs one slope per neuron in this layer
                 af_args_len = layers[i]
@@ -223,8 +332,9 @@ def generate_data_arrays(layers, activations, learning_rates):
                     ("float", f"{lname}_dY_dZ[{layers[i]}]", "= {0.0f};"),  # vector
                     ("float", f"{lname}_dE_dY[{layers[i]}]", "= {0.0f};"),  # vector
                     ("float", f"{lname}_LR", f"= {lr}f;"),
+                    ("float", f"{lname}_MOMENTUM", f"= {mom}f;"),
                     ("g_act_func_type_t", f"{lname}_AF_TYPE", f"= {act};"),
-(
+                    (
                         "float",
                         f"{lname}_AF_ARGS[{af_args_len}]",
                         f"= {af_args_init};",
@@ -291,6 +401,7 @@ def generate_linking_body(layers):
             ("velocity.col", f"SIZEOF({lname}_V[0])"),
             ("lr", f"{lname}_LR"),
             ("lr_base", f"{lname}_LR"),
+            ("momentum", f"{lname}_MOMENTUM"),
             ("af_type", f"{lname}_AF_TYPE"),
             ("af_args.ptr", f"{lname}_AF_ARGS"),
             ("af_args.len", f"SIZEOF({lname}_AF_ARGS)"),
@@ -314,26 +425,62 @@ def generate_neuron_init(layers):
     return "\n".join(lines)
 
 
+def recommend_loss(activations, task, explicit_loss=None):
+    if explicit_loss:
+        return explicit_loss
+    if activations and activations[-1] == "SOFTMAX":
+        return "LOSS_CROSS_ENTROPY"
+    if task == "classification" and activations and activations[-1] == "SIGMOID":
+        return "LOSS_MSE"
+    return "LOSS_MSE"
+
+
+def validate_setup(layers, activations, learning_rates, momentums, loss_type):
+    warnings = []
+    if any(n < 1 for n in layers):
+        raise ValueError("All layer sizes must be >= 1.")
+    if len(layers) < 2:
+        raise ValueError("Need at least 2 layers (input and output).")
+    if len(activations) != len(layers) - 1:
+        raise ValueError("Activations count must match hidden+output layers.")
+    if len(learning_rates) != len(layers) - 1:
+        raise ValueError("Learning rates count must match hidden+output layers.")
+    if len(momentums) != len(layers) - 1:
+        raise ValueError("Momentums count must match hidden+output layers.")
+    for act in activations:
+        if act not in ACTIVATION_FUNCTIONS:
+            raise ValueError(f"Unknown activation: {act}")
+    for lr in learning_rates:
+        if lr < 0:
+            raise ValueError("Learning rates must be >= 0.")
+    for m in momentums:
+        if m < 0 or m >= 1:
+            raise ValueError("Momentum must be in [0, 1).")
+    if loss_type not in ("LOSS_MSE", "LOSS_CROSS_ENTROPY"):
+        raise ValueError("loss must be LOSS_MSE or LOSS_CROSS_ENTROPY.")
+    if activations[-1] == "SOFTMAX" and loss_type != "LOSS_CROSS_ENTROPY":
+        warnings.append("SOFTMAX output usually pairs with LOSS_CROSS_ENTROPY.")
+    if loss_type == "LOSS_CROSS_ENTROPY" and activations[-1] != "SOFTMAX":
+        warnings.append("LOSS_CROSS_ENTROPY is intended for a SOFTMAX output layer.")
+    if "SOFTMAX" in activations[:-1]:
+        warnings.append("SOFTMAX is normally used only on the output layer.")
+    return warnings
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate mlp_layout.h/.c. Options not given are prompted for interactively."
+        description="Generate mlp_layout.h/.c (beginner-friendly). Without --layers, runs an interactive easy setup wizard."
     )
-    parser.add_argument(
-        "--layers", help="Neuron counts per layer, comma-separated, e.g. 7,20,20,10"
-    )
-    parser.add_argument(
-        "--activations",
-        help="Activations for hidden+output layers, comma-separated, e.g. LEAKY_RELU,LEAKY_RELU,SIGMOID",
-    )
-    parser.add_argument(
-        "--learning-rates",
-        help="Learning rates for hidden+output layers, comma-separated, e.g. 0.01,0.02,0.03",
-    )
-    parser.add_argument(
-        "--output-dir",
-        default=".",
-        help="Directory for mlp_layout.h/.c (default: current directory)",
-    )
+    parser.add_argument("--layers", help="Neuron counts per layer, comma-separated, e.g. 7,20,20,10")
+    parser.add_argument("--activations", help="Activations for hidden+output layers, comma-separated")
+    parser.add_argument("--learning-rates", help="Learning rates for hidden+output layers, comma-separated")
+    parser.add_argument("--momentums", help="Momentums for hidden+output layers, comma-separated (0 to <1)")
+    parser.add_argument("--loss", choices=["LOSS_MSE", "LOSS_CROSS_ENTROPY"], help="Recommended runtime loss (default: inferred)")
+    parser.add_argument("--lr-decay", type=float, default=1.0, help="Recommended runtime lr_decay (default: 1.0)")
+    parser.add_argument("--lr-multiplier", type=float, default=1.0, help="Recommended runtime lr_multiplier (default: 1.0)")
+    parser.add_argument("--task", choices=["classification", "regression"], default="classification", help="Task hint for easy mode/defaults")
+    parser.add_argument("--manual", action="store_true", help="Use manual interactive prompts instead of easy wizard")
+    parser.add_argument("--output-dir", default=".", help="Directory for mlp_layout.h/.c (default: current directory)")
     args = parser.parse_args()
 
     print("MLP Layout Generator (.h/.c)")
@@ -345,65 +492,76 @@ def main():
             parser.error("--layers must be comma-separated integers")
         if len(layers) < 2 or any(n < 1 for n in layers):
             parser.error("--layers needs at least 2 layers with at least 1 neuron each")
-    else:
-        layers = prompt_layers()
-    n_layers = len(layers)
-    n_pages = n_layers - 1  # Only hidden and output layers
+        n_pages = len(layers) - 1
 
-    if args.activations:
-        activations = [a.strip().upper() for a in args.activations.split(",")]
-        if len(activations) != n_pages or any(
-            a not in ACTIVATION_FUNCTIONS for a in activations
-        ):
-            parser.error(
-                f"--activations needs {n_pages} names from: {', '.join(ACTIVATION_FUNCTIONS)}"
-            )
-    else:
-        activations = prompt_activations(n_pages)
+        if args.activations:
+            activations = [a.strip().upper() for a in args.activations.split(",")]
+        else:
+            activations = [HIDDEN_DEFAULT] * max(0, n_pages - 1) + [CLASS_OUTPUT_DEFAULT if args.task == "classification" else REG_OUTPUT_DEFAULT]
+        if len(activations) != n_pages or any(a not in ACTIVATION_FUNCTIONS for a in activations):
+            parser.error(f"--activations needs {n_pages} names from: {', '.join(ACTIVATION_FUNCTIONS)}")
 
-    if args.learning_rates:
-        try:
-            learning_rates = [float(x) for x in args.learning_rates.split(",")]
-        except ValueError:
-            parser.error("--learning-rates must be comma-separated numbers")
+        if args.learning_rates:
+            try:
+                learning_rates = [float(x) for x in args.learning_rates.split(",")]
+            except ValueError:
+                parser.error("--learning-rates must be comma-separated numbers")
+        else:
+            learning_rates = [0.01] * n_pages
         if len(learning_rates) != n_pages:
             parser.error(f"--learning-rates needs {n_pages} values")
+
+        if args.momentums:
+            try:
+                momentums = [float(x) for x in args.momentums.split(",")]
+            except ValueError:
+                parser.error("--momentums must be comma-separated numbers")
+        else:
+            momentums = [0.0] * n_pages
+        if len(momentums) != n_pages:
+            parser.error(f"--momentums needs {n_pages} values")
+        task = args.task
     else:
-        learning_rates = prompt_learning_rates(n_pages)
+        if args.manual:
+            layers = prompt_layers()
+            activations = prompt_activations(len(layers) - 1, task=args.task)
+            learning_rates = prompt_learning_rates(len(layers) - 1)
+            momentums = prompt_momentums(len(layers) - 1)
+            task = args.task
+        else:
+            layers, activations, learning_rates, momentums, task = prompt_easy()
+        n_pages = len(layers) - 1
+
+    loss_type = recommend_loss(activations, task, args.loss)
+    warnings = validate_setup(layers, activations, learning_rates, momentums, loss_type)
+    for w in warnings:
+        print(f"Warning: {w}")
 
     date = datetime.datetime.now().strftime("%B, %Y")
 
-    # --- Generate header file ---
     with open(os.path.join(args.output_dir, "mlp_layout.h"), "w") as f:
         f.write(
             HEADER_H.format(
                 date=date,
                 n_pages=n_pages,
-                n_resources=n_layers - 1,
+                n_resources=len(layers) - 1,
                 out_size=layers[-1],
+                loss_type=loss_type,
+                lr_decay=args.lr_decay,
+                lr_multiplier=args.lr_multiplier,
             )
         )
 
     print("Header file 'mlp_layout.h' generated successfully.")
 
-    # Format with clang-format if available
     try:
-        subprocess.run(
-            ["clang-format", "--version"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["clang-format", "-i", os.path.join(args.output_dir, "mlp_layout.h")],
-            check=True,
-        )
+        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "mlp_layout.h")], check=True)
         print("  Formatted 'mlp_layout.h' with clang-format.")
     except (subprocess.CalledProcessError, FileNotFoundError):
         print("  clang-format not available; skipping formatting of 'mlp_layout.h'.")
 
-    # --- Generate source file ---
-    data_arrays = generate_data_arrays(layers, activations, learning_rates)
+    data_arrays = generate_data_arrays(layers, activations, learning_rates, momentums)
     linking_body = generate_linking_body(layers)
     neuron_init = generate_neuron_init(layers)
     with open(os.path.join(args.output_dir, "mlp_layout.c"), "w") as f:
@@ -418,21 +576,18 @@ def main():
         )
     print("Source file 'mlp_layout.c' generated successfully.")
 
-    # Format with clang-format if available
     try:
-        subprocess.run(
-            ["clang-format", "--version"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["clang-format", "-i", os.path.join(args.output_dir, "mlp_layout.c")],
-            check=True,
-        )
+        subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, "mlp_layout.c")], check=True)
         print("  Formatted 'mlp_layout.c' with clang-format.")
     except (subprocess.CalledProcessError, FileNotFoundError):
         print("  clang-format not available; skipping formatting of 'mlp_layout.c'.")
+
+    print("\nNext steps (C):")
+    print("  1) g_mlp_t net; mlp_layout_configure(&net); mlp_layout_apply_training_defaults(&net);")
+    print("  2) g_pages_t pages = mlp_layout_to_pages(); net.Create(&net, &pages);")
+    print("  3) net.Init_Weights_Seeded(&net, 0.0f, 1234u);  /* repeatable start */")
+    print("  4) Train with Step_Forward/Step_Errors/Step_Adjust/Step_Backward per sample.")
 
 
 if __name__ == "__main__":

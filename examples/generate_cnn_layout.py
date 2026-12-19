@@ -11,60 +11,27 @@ import os
 import subprocess
 
 # -----------------------------------------------------------------------------
-# Fixed CNN topology emitted into cnn_layout.h/.c
+# Presets / defaults (shapes preset matches the original example layout)
 # -----------------------------------------------------------------------------
 
-INPUT_SHAPE = (1, 8, 8)  # (channels, height, width)
-
-# Conv/pool stages in forward order. Geometry is derived and validated below.
-CNN_STAGES = [
-    {
-        "kind": "conv",
-        "out_c": 4,
-        "k": (3, 3),
-        "s": (1, 1),
-        "p": (1, 1),
-        "af": "GELU",
-        "lr": 0.002,
-    },
-    {
-        "kind": "pool",
-        "k": (2, 2),
-        "s": (2, 2),
-    },
-    {
-        "kind": "conv",
-        "out_c": 8,
-        "k": (3, 3),
-        "s": (1, 1),
-        "p": (1, 1),
-        "af": "GELU",
-        "lr": 0.002,
-    },
-    {
-        "kind": "pool",
-        "k": (2, 2),
-        "s": (2, 2),
-    },
-]
-
-# Dense classification head: (neurons, activation, learning rate).
-DENSE_LAYERS = [
-    (16, "GELU", 0.005),
-    (3, "SOFTMAX", 0.01),
-]
+PRESETS = {
+    "shapes": {
+        "input_shape": (1, 8, 8),
+        "cnn_stages": [
+            {"kind": "conv", "out_c": 4, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+            {"kind": "pool", "k": (2, 2), "s": (2, 2)},
+            {"kind": "conv", "out_c": 8, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+            {"kind": "pool", "k": (2, 2), "s": (2, 2)},
+        ],
+        "dense_layers": [(16, "GELU", 0.005), (3, "SOFTMAX", 0.01)],
+        "momentum": 0.0,
+        "lr_decay": 1.0,
+        "lr_multiplier": 1.0,
+    }
+}
 
 CONV_ACTIVATIONS = {
-    "LINEAR",
-    "TANH",
-    "RELU",
-    "LEAKY_RELU",
-    "SWISH",
-    "ELU",
-    "SOFTPLUS",
-    "GELU",
-    "HARD_SWISH",
-    "SIGMOID",
+    "LINEAR", "TANH", "RELU", "LEAKY_RELU", "SWISH", "ELU", "SOFTPLUS", "GELU", "HARD_SWISH", "SIGMOID",
 }
 DENSE_ACTIVATIONS = CONV_ACTIVATIONS | {"PRELU", "SOFTMAX"}
 
@@ -103,6 +70,11 @@ HEADER_H = """// ---------------------------------------------------------------
 #define CNN_INPUT_LEN {input_len}
 #define CNN_OUTPUT_LEN {output_len}
 
+/* Recommended runtime training defaults for the dense (MLP) head. */
+#define CNN_LAYOUT_LOSS_TYPE {loss_type}
+#define CNN_LAYOUT_LR_DECAY {lr_decay}f
+#define CNN_LAYOUT_LR_MULTIPLIER {lr_multiplier}f
+
 // Layout bundle referencing static buffers in cnn_layout.c. Call
 // cnn_layout_init() once before use and cnn_layout_destroy() afterwards; do
 // not copy the bundle after initialization.
@@ -119,6 +91,7 @@ typedef struct cnn_layout_t {{
 
 bool cnn_layout_init(cnn_layout_t *layout);
 void cnn_layout_destroy(cnn_layout_t *layout);
+void cnn_layout_apply_training_defaults(cnn_layout_t *layout);
 
 #endif // CNN_LAYOUT_H
 
@@ -130,24 +103,56 @@ void cnn_layout_destroy(cnn_layout_t *layout);
 def out_dim(size, kernel, padding, stride):
     """Return a convolution/pooling output dimension or raise ValueError."""
     if size <= 0 or kernel <= 0 or padding < 0 or stride <= 0:
-        raise ValueError("Invalid geometry")
+        raise ValueError("Invalid geometry: sizes/stride must be > 0 and padding >= 0")
     total = size + 2 * padding - kernel
     if total < 0:
-        raise ValueError("Kernel larger than padded input")
+        raise ValueError("Kernel is larger than padded input")
     return (total // stride) + 1
 
 
-def build_plan():
-    """Derive all shapes, buffer sizes and checks for the fixed topology."""
-    shape = INPUT_SHAPE
-    if any(v <= 0 for v in shape):
-        raise ValueError("Input dimensions must be positive")
+def _ask_int(prompt, min_value=1, default=None):
+    while True:
+        suffix = f" [{default}]" if default is not None else ""
+        raw = input(f"{prompt}{suffix}: ").strip()
+        if not raw and default is not None:
+            return default
+        try:
+            value = int(raw)
+        except ValueError:
+            print("Please enter a whole number.")
+            continue
+        if value < min_value:
+            print(f"Please enter a value >= {min_value}.")
+            continue
+        return value
+
+
+def _ask_choice(prompt, choices, default):
+    choices_str = "/".join(choices)
+    while True:
+        raw = input(f"{prompt} ({choices_str}) [{default}]: ").strip().lower()
+        if not raw:
+            return default
+        if raw in choices:
+            return raw
+        print(f"Please choose one of: {choices_str}.")
+
+
+def recommend_loss(dense_layers):
+    return "LOSS_CROSS_ENTROPY" if dense_layers and dense_layers[-1][1] == "SOFTMAX" else "LOSS_MSE"
+
+
+def build_plan(input_shape, cnn_stages, dense_layers, momentum=0.0, lr_decay=1.0, lr_multiplier=1.0):
+    """Derive all shapes, buffer sizes and checks for a topology."""
+    shape = tuple(input_shape)
+    if len(shape) != 3 or any(v <= 0 for v in shape):
+        raise ValueError("Input shape must be C,H,W with positive values")
 
     stages = []
     conv_index = 0
     pool_index = 0
 
-    for spec in CNN_STAGES:
+    for spec in cnn_stages:
         in_c, in_h, in_w = shape
         kh, kw = spec["k"]
         sh, sw = spec["s"]
@@ -155,7 +160,7 @@ def build_plan():
         if spec["kind"] == "conv":
             out_c = spec["out_c"]
             ph, pw = spec["p"]
-            af = spec["af"]
+            af = spec["af"].upper()
             if af not in CONV_ACTIVATIONS:
                 raise ValueError(f"Unsupported conv activation: {af}")
             out_h = out_dim(in_h, kh, ph, sh)
@@ -163,21 +168,12 @@ def build_plan():
             if out_c <= 0:
                 raise ValueError("Conv output channels must be positive")
             stage = {
-                "kind": "conv",
-                "index": conv_index,
-                "name": f"CONV{conv_index + 1}",
-                "in_shape": shape,
-                "out_shape": (out_c, out_h, out_w),
-                "kh": kh,
-                "kw": kw,
-                "sh": sh,
-                "sw": sw,
-                "ph": ph,
-                "pw": pw,
-                "af": af,
-                "lr": float(spec["lr"]),
-                "w_len": out_c * in_c * kh * kw,
-                "b_len": out_c,
+                "kind": "conv", "index": conv_index, "name": f"CONV{conv_index + 1}",
+                "in_shape": shape, "out_shape": (out_c, out_h, out_w),
+                "kh": kh, "kw": kw, "sh": sh, "sw": sw, "ph": ph, "pw": pw,
+                "af": af, "lr": float(spec["lr"]), "momentum": float(spec.get("momentum", momentum)),
+                "lr_decay": float(spec.get("lr_decay", lr_decay)), "lr_multiplier": float(spec.get("lr_multiplier", lr_multiplier)),
+                "w_len": out_c * in_c * kh * kw, "b_len": out_c,
             }
             conv_index += 1
         elif spec["kind"] == "pool":
@@ -186,16 +182,9 @@ def build_plan():
             out_h = out_dim(in_h, kh, 0, sh)
             out_w = out_dim(in_w, kw, 0, sw)
             stage = {
-                "kind": "pool",
-                "index": pool_index,
-                "name": f"POOL{pool_index + 1}",
-                "in_shape": shape,
-                "out_shape": (in_c, out_h, out_w),
-                "kh": kh,
-                "kw": kw,
-                "sh": sh,
-                "sw": sw,
-                "p_len": in_c * out_h * out_w,
+                "kind": "pool", "index": pool_index, "name": f"POOL{pool_index + 1}",
+                "in_shape": shape, "out_shape": (in_c, out_h, out_w),
+                "kh": kh, "kw": kw, "sh": sh, "sw": sw, "p_len": in_c * out_h * out_w,
             }
             pool_index += 1
         else:
@@ -209,22 +198,18 @@ def build_plan():
 
     dense = []
     dense_in = shape[0] * shape[1] * shape[2]
-    for neurons, af, lr in DENSE_LAYERS:
+    for item in dense_layers:
+        neurons, af, lr = item[0], item[1].upper(), float(item[2])
+        mom = float(item[3]) if len(item) > 3 else float(momentum)
         if neurons <= 0:
             raise ValueError("Dense width must be positive")
         if af not in DENSE_ACTIVATIONS:
             raise ValueError(f"Unsupported dense activation: {af}")
         af_args_init, af_args_len = AF_ARGS_INIT[af]
-        dense.append(
-            {
-                "neurons": neurons,
-                "in_len": dense_in,
-                "af": af,
-                "lr": float(lr),
-                "af_args_init": af_args_init,
-                "af_args_len": af_args_len,
-            }
-        )
+        dense.append({
+            "neurons": neurons, "in_len": dense_in, "af": af, "lr": lr, "momentum": mom,
+            "af_args_init": af_args_init, "af_args_len": af_args_len,
+        })
         dense_in = neurons
 
     if len(dense) < 2:
@@ -233,7 +218,60 @@ def build_plan():
     return stages, dense, shape
 
 
-def generate_source(stages, dense, date):
+def prompt_easy():
+    print("\nEasy setup (recommended for beginners)")
+    print("I will propose a small CNN layout for image classification.\n")
+    color = _ask_choice("Image type", ["grayscale", "color"], "grayscale")
+    h = _ask_int("Image height (pixels)", min_value=4, default=8)
+    w = _ask_int("Image width (pixels)", min_value=4, default=8)
+    n_classes = _ask_int("How many classes?", min_value=2, default=3)
+    complexity = _ask_choice("Network size", ["small", "medium"], "small")
+
+    c_in = 1 if color == "grayscale" else 3
+    input_shape = (c_in, h, w)
+    filters1 = 4 if complexity == "small" else 8
+    filters2 = 8 if complexity == "small" else 16
+    dense_hidden = 16 if complexity == "small" else 32
+
+    cnn_stages = [
+        {"kind": "conv", "out_c": filters1, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+        {"kind": "pool", "k": (2, 2), "s": (2, 2)},
+        {"kind": "conv", "out_c": filters2, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+        {"kind": "pool", "k": (2, 2), "s": (2, 2)},
+    ]
+    dense_layers = [(dense_hidden, "GELU", 0.005), (n_classes, "SOFTMAX", 0.01)]
+
+    # Validate geometry early and fall back to a smaller config if needed.
+    try:
+        build_plan(input_shape, cnn_stages, dense_layers)
+    except Exception as e:
+        print(f"\nThe medium layout does not fit this image size ({e}).")
+        print("Falling back to a smaller layout.")
+        cnn_stages = [
+            {"kind": "conv", "out_c": 4, "k": (3, 3), "s": (1, 1), "p": (1, 1), "af": "GELU", "lr": 0.002},
+            {"kind": "pool", "k": (2, 2), "s": (2, 2)},
+        ]
+        dense_layers = [(16, "GELU", 0.005), (n_classes, "SOFTMAX", 0.01)]
+        build_plan(input_shape, cnn_stages, dense_layers)  # will raise if still invalid
+
+    print("\nProposed layout:")
+    print(f"  input:  {input_shape[0]}x{input_shape[1]}x{input_shape[2]}")
+    for s in cnn_stages:
+        if s["kind"] == "conv":
+            print(f"  conv:   {s['out_c']} filters, {s['k'][0]}x{s['k'][1]}, {s['af']}")
+        else:
+            print(f"  pool:   {s['k'][0]}x{s['k'][1]}")
+    for n, d in dense_layers:
+        print(f"  dense:  {n} ({d})")
+    print("  note: SOFTMAX output + CROSS_ENTROPY loss is recommended.")
+
+    if _ask_choice("Use this proposal?", ["y", "n"], "y") != "y":
+        raise SystemExit("Cancelled. Re-run with --preset shapes or --help for options.")
+
+    return input_shape, cnn_stages, dense_layers, 0.0, 1.0, 1.0
+
+
+def generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier):
     """Return the complete cnn_layout.c source text."""
     lines = [
         "// -----------------------------------------------------------------------------",
@@ -255,7 +293,7 @@ def generate_source(stages, dense, date):
         "",
     ]
 
-    input_len = INPUT_SHAPE[0] * INPUT_SHAPE[1] * INPUT_SHAPE[2]
+    input_len = input_shape[0] * input_shape[1] * input_shape[2]
     lines.append("// input")
     lines.append(f"static float INPUT_X[{input_len}] = {{0.0f}};")
     lines.append("")
@@ -273,9 +311,7 @@ def generate_source(stages, dense, date):
             lines.append(f"static float {name}_Y[{n_out}] = {{0.0f}};")
             lines.append(f"static float {name}_dY_dZ[{n_out}] = {{0.0f}};")
             af_args_init, af_args_len = AF_ARGS_INIT[stage["af"]]
-            lines.append(
-                f"static float {name}_AF_ARGS[{af_args_len}] = {af_args_init};"
-            )
+            lines.append(f"static float {name}_AF_ARGS[{af_args_len}] = {af_args_init};")
         else:
             lines.append(f"// CNN stage {n + 1}: pool ({name})")
             lines.append(f"static float {name}_Y[{n_out}] = {{0.0f}};")
@@ -291,23 +327,17 @@ def generate_source(stages, dense, date):
         name = f"D{n}"
         layer_kind = "output" if n == len(dense) - 1 else "hidden"
         lines.append(f"// Dense layer {n}: {layer_kind} layer")
-        lines.append(
-            f"static float {name}_W[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};"
-        )
+        lines.append(f"static float {name}_W[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};")
         lines.append(f"static float {name}_Z[{layer['neurons']}] = {{0.0f}};")
         lines.append(f"static float {name}_Y[{layer['neurons']}] = {{0.0f}};")
         lines.append(f"static float {name}_dY_dZ[{layer['neurons']}] = {{0.0f}};")
         lines.append(f"static float {name}_dE_dY[{layer['neurons']}] = {{0.0f}};")
-        lines.append(
-            f"static float {name}_AF_ARGS[{layer['af_args_len']}] = {layer['af_args_init']};"
-        )
+        lines.append(f"static float {name}_AF_ARGS[{layer['af_args_len']}] = {layer['af_args_init']};")
         lines.append(f"static float {name}_LR = {layer['lr']}f;")
+        lines.append(f"static float {name}_MOMENTUM = {layer['momentum']}f;")
         lines.append(f"static const g_act_func_type_t {name}_AF_TYPE = {layer['af']};")
-        # caller-owned neurons and momentum buffer (same shape as W)
         lines.append(f"static g_neuron_t {name}_NEURONS[{layer['neurons']}] = {{0}};")
-        lines.append(
-            f"static float {name}_V[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};"
-        )
+        lines.append(f"static float {name}_V[{layer['neurons']}][{layer['in_len'] + 1}] = {{{{0.0f}}}};")
         lines.append("")
 
     lines.append("// Caller-owned dense resources (layers + neuron descriptors)")
@@ -325,24 +355,21 @@ def generate_source(stages, dense, date):
     lines.append(f"static g_page_t PAGE[{len(dense)}];")
     lines.append("")
 
-    lines.extend(
-        [
-            "// -----------------------------------------------------------------------------",
-            "",
-            "bool cnn_layout_init(cnn_layout_t *layout) {",
-            "    if (layout == NULL) {",
-            "        return false;",
-            "    }",
-            "",
-            "    memset(layout, 0, sizeof(*layout));",
-            "",
-            f"    layout->conv_len   = {sum(1 for s in stages if s['kind'] == 'conv')};",
-            f"    layout->stages_len = {len(stages)};",
-            "",
-        ]
-    )
+    lines.extend([
+        "// -----------------------------------------------------------------------------",
+        "",
+        "bool cnn_layout_init(cnn_layout_t *layout) {",
+        "    if (layout == NULL) {",
+        "        return false;",
+        "    }",
+        "",
+        "    memset(layout, 0, sizeof(*layout));",
+        "",
+        f"    layout->conv_len   = {sum(1 for s in stages if s['kind'] == 'conv')};",
+        f"    layout->stages_len = {len(stages)};",
+        "",
+    ])
 
-    # Link all objects first so cleanup is always safe on partial failure.
     for n in range(len([s for s in stages if s["kind"] == "conv"])):
         lines.append(f"    g_conv_vtable(&layout->conv[{n}]);")
     for stage in stages:
@@ -351,7 +378,7 @@ def generate_source(stages, dense, date):
     lines.append("")
 
     prev_y = "INPUT_X"
-    prev_shape = INPUT_SHAPE
+    prev_shape = input_shape
     conv_n = 0
 
     for n, stage in enumerate(stages):
@@ -361,10 +388,7 @@ def generate_source(stages, dense, date):
 
         if stage["kind"] == "conv":
             target = f"layout->conv[{conv_n}]"
-            lines.append(
-                f"    // {name}: {prev_shape[0]}x{prev_shape[1]}x{prev_shape[2]}"
-                f" -> {out_c}x{out_h}x{out_w}"
-            )
+            lines.append(f"    // {name}: {prev_shape[0]}x{prev_shape[1]}x{prev_shape[2]} -> {out_c}x{out_h}x{out_w}")
             lines.append(f"    {target}.l_id = {n};")
             lines.append(f"    {target}.in_c = {in_c};")
             lines.append(f"    {target}.in_h = {in_h};")
@@ -376,45 +400,30 @@ def generate_source(stages, dense, date):
             lines.append(f"    {target}.sw = {stage['sw']};")
             lines.append(f"    {target}.ph = {stage['ph']};")
             lines.append(f"    {target}.pw = {stage['pw']};")
-            lines.append(
-                f"    {target}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};"
-            )
-            lines.append(
-                f"    {target}.z = (f_tensor_t){{{name}_Z, {out_c}, {out_h}, {out_w}}};"
-            )
-            lines.append(
-                f"    {target}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};"
-            )
-            lines.append(
-                f"    {target}.dy_dz = (f_tensor_t){{{name}_dY_dZ, {out_c}, {out_h}, {out_w}}};"
-            )
-            lines.append(
-                f"    {target}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};"
-            )
+            lines.append(f"    {target}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};")
+            lines.append(f"    {target}.z = (f_tensor_t){{{name}_Z, {out_c}, {out_h}, {out_w}}};")
+            lines.append(f"    {target}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};")
+            lines.append(f"    {target}.dy_dz = (f_tensor_t){{{name}_dY_dZ, {out_c}, {out_h}, {out_w}}};")
+            lines.append(f"    {target}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};")
             if n == 0:
                 lines.append(f"    {target}.de_dx = (f_tensor_t){{NULL, 0, 0, 0}};")
             else:
-                lines.append(
-                    f"    {target}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};"
-                )
-            lines.append(
-                f"    {target}.w = (f_vector_t){{{name}_W, SIZEOF({name}_W)}};"
-            )
-            lines.append(
-                f"    {target}.b = (f_vector_t){{{name}_B, SIZEOF({name}_B)}};"
-            )
+                lines.append(f"    {target}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};")
+            lines.append(f"    {target}.w = (f_vector_t){{{name}_W, SIZEOF({name}_W)}};")
+            lines.append(f"    {target}.b = (f_vector_t){{{name}_B, SIZEOF({name}_B)}};")
             lines.append(f"    {target}.af_type = {stage['af']};")
             lines.append(f"    {target}.af_args.ptr = {name}_AF_ARGS;")
             lines.append(f"    {target}.af_args.len = SIZEOF({name}_AF_ARGS);")
             lines.append(f"    {target}.lr = {stage['lr']}f;")
             lines.append(f"    {target}.lr_base = {stage['lr']}f;")
+            lines.append(f"    {target}.momentum = {stage['momentum']}f;")
+            lines.append(f"    {target}.lr_decay = {stage['lr_decay']}f;")
+            lines.append(f"    {target}.lr_multiplier = {stage['lr_multiplier']}f;")
             lines.append(f"    {target}.mse = 0.0f;")
             lines.append("")
             conv_n += 1
         else:
-            lines.append(
-                f"    // {name}: {in_c}x{in_h}x{in_w} -> {out_c}x{out_h}x{out_w}"
-            )
+            lines.append(f"    // {name}: {in_c}x{in_h}x{in_w} -> {out_c}x{out_h}x{out_w}")
             lines.append(f"    {name}.l_id = {n};")
             lines.append(f"    {name}.in_c = {in_c};")
             lines.append(f"    {name}.in_h = {in_h};")
@@ -423,21 +432,13 @@ def generate_source(stages, dense, date):
             lines.append(f"    {name}.kw = {stage['kw']};")
             lines.append(f"    {name}.sh = {stage['sh']};")
             lines.append(f"    {name}.sw = {stage['sw']};")
-            lines.append(
-                f"    {name}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};"
-            )
-            lines.append(
-                f"    {name}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};"
-            )
-            lines.append(
-                f"    {name}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};"
-            )
+            lines.append(f"    {name}.x = (f_tensor_t){{{prev_y}, {in_c}, {in_h}, {in_w}}};")
+            lines.append(f"    {name}.y = (f_tensor_t){{{name}_Y, {out_c}, {out_h}, {out_w}}};")
+            lines.append(f"    {name}.de_dy = (f_tensor_t){{GRAD_{n}, {out_c}, {out_h}, {out_w}}};")
             if n == 0:
                 lines.append(f"    {name}.de_dx = (f_tensor_t){{NULL, 0, 0, 0}};")
             else:
-                lines.append(
-                    f"    {name}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};"
-                )
+                lines.append(f"    {name}.de_dx = (f_tensor_t){{GRAD_{n - 1}, {in_c}, {in_h}, {in_w}}};")
             lines.append(f"    {name}.argmax = {name}_ARGMAX;")
             lines.append("")
 
@@ -448,21 +449,17 @@ def generate_source(stages, dense, date):
     for n, stage in enumerate(stages):
         if stage["kind"] == "conv":
             c_n = sum(1 for s in stages[:n] if s["kind"] == "conv")
-            call = f"&layout->conv[{c_n}]"
-            lines.append(f"    ok = ok && layout->conv[{c_n}].Create({call});")
+            lines.append(f"    ok = ok && layout->conv[{c_n}].Create(&layout->conv[{c_n}]);")
         else:
             lines.append(f"    ok = ok && {stage['name']}.Create(&{stage['name']});")
-    lines.extend(
-        [
-            "    if (!ok) {",
-            "        cnn_layout_destroy(layout);",
-            "        return false;",
-            "    }",
-            "",
-        ]
-    )
+    lines.extend([
+        "    if (!ok) {",
+        "        cnn_layout_destroy(layout);",
+        "        return false;",
+        "    }",
+        "",
+    ])
 
-    # Dense pages
     lines.append("    // Dense (FNN) pages")
     lines.append("")
     for d_n, layer in enumerate(dense):
@@ -489,6 +486,7 @@ def generate_source(stages, dense, date):
         lines.append(f"    PAGE[{d_n}].de_dy.len = SIZEOF({name}_dE_dY);")
         lines.append(f"    PAGE[{d_n}].lr = {name}_LR;")
         lines.append(f"    PAGE[{d_n}].lr_base = {name}_LR;")
+        lines.append(f"    PAGE[{d_n}].momentum = {name}_MOMENTUM;")
         lines.append(f"    PAGE[{d_n}].mse = 0.0f;")
         lines.append(f"    PAGE[{d_n}].af_type = {name}_AF_TYPE;")
         lines.append(f"    PAGE[{d_n}].af_args.ptr = {name}_AF_ARGS;")
@@ -517,31 +515,30 @@ def generate_source(stages, dense, date):
         lines.append(f"    DENSE_NEURONS[{d_n}].len = SIZEOF(D{d_n}_NEURONS);")
     lines.append("")
 
-    lines.extend(
-        [
-            "",
-            "    g_cnn_vtable(&layout->cnn);",
-            "    layout->cnn.dense_resources.layers     = DENSE_LAYERS;",
-            "    layout->cnn.dense_resources.neurons    = DENSE_NEURONS;",
-            f"    layout->cnn.dense_resources.layers_len = {len(dense)};",
-            "    if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {",
-            "        cnn_layout_destroy(layout);",
-            "        return false;",
-            "    }",
-            "",
-            "    return true;",
-            "}",
-            "",
-            "void cnn_layout_destroy(cnn_layout_t *layout) {",
-            "    if (layout == NULL) {",
-            "        return;",
-            "    }",
-            "",
-            "    if (layout->cnn.Destroy != NULL) {",
-            "        layout->cnn.Destroy(&layout->cnn);",
-            "    }",
-        ]
-    )
+    lines.extend([
+        "",
+        "    g_cnn_vtable(&layout->cnn);",
+        "    layout->cnn.dense_resources.layers     = DENSE_LAYERS;",
+        "    layout->cnn.dense_resources.neurons    = DENSE_NEURONS;",
+        f"    layout->cnn.dense_resources.layers_len = {len(dense)};",
+        "    if (!layout->cnn.Create(&layout->cnn, layout->stages, layout->stages_len, &layout->pages)) {",
+        "        cnn_layout_destroy(layout);",
+        "        return false;",
+        "    }",
+        "",
+        "    cnn_layout_apply_training_defaults(layout);",
+        "    return true;",
+        "}",
+        "",
+        "void cnn_layout_destroy(cnn_layout_t *layout) {",
+        "    if (layout == NULL) {",
+        "        return;",
+        "    }",
+        "",
+        "    if (layout->cnn.Destroy != NULL) {",
+        "        layout->cnn.Destroy(&layout->cnn);",
+        "    }",
+    ])
     for n in range(len([s for s in stages if s["kind"] == "conv"])):
         lines.append(f"    if (layout->conv[{n}].Destroy != NULL) {{")
         lines.append(f"        layout->conv[{n}].Destroy(&layout->conv[{n}]);")
@@ -551,37 +548,87 @@ def generate_source(stages, dense, date):
             lines.append(f"    if ({stage['name']}.Destroy != NULL) {{")
             lines.append(f"        {stage['name']}.Destroy(&{stage['name']});")
             lines.append("    }")
-    lines.extend(
-        [
-            "",
-            "    memset(layout, 0, sizeof(*layout));",
-            "}",
-            "",
-            "// -----------------------------------------------------------------------------",
-            "// End of File",
-            "",
-        ]
-    )
+    lines.extend([
+        "",
+        "    memset(layout, 0, sizeof(*layout));",
+        "}",
+        "",
+        "/**",
+        " * @brief Apply recommended runtime training defaults for the dense head.",
+        " *",
+        " * Call after cnn_layout_init() if you want to override defaults in one place.",
+        " */",
+        "void cnn_layout_apply_training_defaults(cnn_layout_t *layout) {",
+        "    if (layout == NULL) {",
+        "        return;",
+        "    }",
+        "    layout->cnn.mlp.loss_type = CNN_LAYOUT_LOSS_TYPE;",
+        "    layout->cnn.mlp.lr_decay = CNN_LAYOUT_LR_DECAY;",
+        "    layout->cnn.mlp.lr_multiplier = CNN_LAYOUT_LR_MULTIPLIER;",
+        "}",
+        "",
+        "// -----------------------------------------------------------------------------",
+        "// End of File",
+        "",
+    ])
 
     return "\n".join(lines)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate cnn_layout.h/.c for the fixed CNN example topology."
+        description="Generate cnn_layout.h/.c. Default preset reproduces the shapes example; use --wizard for beginner-friendly setup."
     )
-    parser.add_argument(
-        "--output-dir",
-        default=".",
-        help="Directory for cnn_layout.h/.c (default: current directory)",
-    )
+    parser.add_argument("--preset", choices=sorted(PRESETS.keys()), default="shapes", help="Built-in topology preset (default: shapes)")
+    parser.add_argument("--wizard", action="store_true", help="Interactive easy setup (proposes a safe CNN)")
+    parser.add_argument("--output-dir", default=".", help="Directory for cnn_layout.h/.c (default: current directory)")
+    parser.add_argument("--momentum", type=float, default=None, help="Momentum for conv/dense layers (default: preset value)")
+    parser.add_argument("--lr-decay", type=float, default=None, help="LR decay (default: preset value)")
+    parser.add_argument("--lr-multiplier", type=float, default=None, help="LR multiplier (default: preset value)")
     args = parser.parse_args()
 
-    stages, dense, _final_shape = build_plan()
+    if args.wizard:
+        input_shape, cnn_stages, dense_layers, momentum, lr_decay, lr_multiplier = prompt_easy()
+    else:
+        preset = PRESETS[args.preset]
+        input_shape = preset["input_shape"]
+        cnn_stages = [dict(s) for s in preset["cnn_stages"]]
+        dense_layers = list(preset["dense_layers"])
+        momentum = preset["momentum"]
+        lr_decay = preset["lr_decay"]
+        lr_multiplier = preset["lr_multiplier"]
+        print(f"CNN layout generator (preset: {args.preset})")
+
+    if args.momentum is not None:
+        momentum = args.momentum
+        for s in cnn_stages:
+            if s["kind"] == "conv":
+                s["momentum"] = momentum
+        dense_layers = [(n, af, lr, momentum) for (n, af, lr, *rest) in dense_layers]
+    if args.lr_decay is not None:
+        lr_decay = args.lr_decay
+        for s in cnn_stages:
+            if s["kind"] == "conv":
+                s["lr_decay"] = lr_decay
+    if args.lr_multiplier is not None:
+        lr_multiplier = args.lr_multiplier
+        for s in cnn_stages:
+            if s["kind"] == "conv":
+                s["lr_multiplier"] = lr_multiplier
+
+    # apply global momentum/decay defaults to conv stages when not set
+    for s in cnn_stages:
+        if s["kind"] == "conv":
+            s.setdefault("momentum", momentum)
+            s.setdefault("lr_decay", lr_decay)
+            s.setdefault("lr_multiplier", lr_multiplier)
+
+    stages, dense, _final_shape = build_plan(input_shape, cnn_stages, dense_layers, momentum, lr_decay, lr_multiplier)
     date = datetime.datetime.now().strftime("%B, %Y")
 
-    input_len = INPUT_SHAPE[0] * INPUT_SHAPE[1] * INPUT_SHAPE[2]
+    input_len = input_shape[0] * input_shape[1] * input_shape[2]
     output_len = dense[-1]["neurons"]
+    loss_type = recommend_loss(dense_layers)
 
     header = HEADER_H.format(
         date=date,
@@ -589,23 +636,24 @@ def main():
         output_len=output_len,
         n_conv=sum(1 for s in stages if s["kind"] == "conv"),
         n_stages=len(stages),
+        loss_type=loss_type,
+        lr_decay=lr_decay,
+        lr_multiplier=lr_multiplier,
     )
-    source = generate_source(stages, dense, date)
+    source = generate_source(input_shape, stages, dense, date, lr_decay, lr_multiplier)
 
     with open(os.path.join(args.output_dir, "cnn_layout.h"), "w") as f:
         f.write(header)
     with open(os.path.join(args.output_dir, "cnn_layout.c"), "w") as f:
         f.write(source)
 
-    print("CNN layout generator")
-    print(f"  Input:  {INPUT_SHAPE[0]}x{INPUT_SHAPE[1]}x{INPUT_SHAPE[2]}")
+    print(f"  Input:  {input_shape[0]}x{input_shape[1]}x{input_shape[2]}")
     for stage in stages:
         shape = stage["out_shape"]
         if stage["kind"] == "conv":
             print(
                 f"  {stage['name']}: Conv2D({shape[0]}, {stage['kh']}x{stage['kw']}, "
-                f"pad {stage['ph']}, stride {stage['sh']}, {stage['af']}) -> "
-                f"{shape[0]}x{shape[1]}x{shape[2]}"
+                f"pad {stage['ph']}, stride {stage['sh']}, {stage['af']}) -> {shape[0]}x{shape[1]}x{shape[2]}"
             )
         else:
             print(
@@ -616,39 +664,19 @@ def main():
         print(f"  D{n}: Dense({layer['in_len']} -> {layer['neurons']}, {layer['af']})")
     print("  Header file 'cnn_layout.h' generated successfully.")
 
-    # Format with clang-format if available
-    try:
-        subprocess.run(
-            ["clang-format", "--version"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.h")],
-            check=True,
-        )
-        print("  Formatted 'cnn_layout.h' with clang-format.")
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("  clang-format not available; skipping formatting of 'cnn_layout.h'.\n")
+    for name in ("cnn_layout.h", "cnn_layout.c"):
+        try:
+            subprocess.run(["clang-format", "--version"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["clang-format", "-i", os.path.join(args.output_dir, name)], check=True)
+            print(f"  Formatted '{name}' with clang-format.")
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            print(f"  clang-format not available; skipping formatting of '{name}'.")
 
     print("  Source file 'cnn_layout.c' generated successfully.")
-
-    # Format with clang-format if available
-    try:
-        subprocess.run(
-            ["clang-format", "--version"],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        subprocess.run(
-            ["clang-format", "-i", os.path.join(args.output_dir, "cnn_layout.c")],
-            check=True,
-        )
-        print("  Formatted 'cnn_layout.c' with clang-format.")
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("  clang-format not available; skipping formatting of 'cnn_layout.c'.\n")
+    print("\nNext steps (C):")
+    print("  1) cnn_layout_t layout; cnn_layout_init(&layout);  /* applies training defaults */")
+    print("  2) layout.cnn.mlp.Init_Weights_Seeded(&layout.cnn.mlp, 0.0f, 1234u);")
+    print("  3) Train with layout.cnn.Step_* per sample; destroy with cnn_layout_destroy(&layout).")
 
 
 if __name__ == "__main__":
